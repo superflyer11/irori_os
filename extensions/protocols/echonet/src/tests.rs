@@ -112,7 +112,8 @@ async fn world_kept(
                 | host::Op::SuggestLayout(_)
                 | host::Op::SetActionOpen(_, _)
                 | host::Op::SetAvailableActions(_)
-                | host::Op::SetNetworks(_) => {}
+                | host::Op::SetNetworks(_)
+                | host::Op::RecordHours(_, _, _) => {}
                 host::Op::Load(key, reply) => {
                     let _ = reply.send(Ok(kept.lock().expect("kept").get(&key).cloned()));
                 }

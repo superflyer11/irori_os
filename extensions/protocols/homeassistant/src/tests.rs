@@ -128,7 +128,8 @@ async fn world_keeping(settings: Settings, store: Store) -> Running {
                 host::Op::SuggestLayout(layout) => log.layout = Some(layout),
                 host::Op::SetNetworks(_)
                 | host::Op::SetActionOpen(_, _)
-                | host::Op::SetAvailableActions(_) => {}
+                | host::Op::SetAvailableActions(_)
+                | host::Op::RecordHours(_, _, _) => {}
                 host::Op::Load(key, reply) => {
                     let _ = reply.send(Ok(store.lock().expect("store").get(&key).cloned()));
                 }

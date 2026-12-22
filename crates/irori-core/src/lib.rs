@@ -122,6 +122,17 @@ pub trait HistorySource: Send + Sync + fmt::Debug {
         let _ = entity_id;
         None
     }
+
+    /// Stores authoritative hourly summaries pushed by a protocol, each at the hour it belongs
+    /// to rather than when it arrived.
+    fn record_hours(
+        &self,
+        entity_id: &EntityId,
+        class: irori_types::StateClass,
+        hours: Vec<irori_protocol::PastHour>,
+    ) {
+        let _ = (entity_id, class, hours);
+    }
 }
 
 /// A question from an extension's page to its engine, on its way to the engine's process.
@@ -2346,6 +2357,10 @@ impl Core {
                 }),
                 reply,
             ),
+            Op::RecordHours(unique_id, hours, reply) => {
+                let result = self.record_hours(protocol, &unique_id, hours);
+                (result, reply)
+            }
             Op::Load(key, reply) => {
                 let _ = reply.send(self.load(extension, &key));
                 return;
@@ -2395,6 +2410,44 @@ impl Core {
             tracing::warn!(%extension, %rejected, "rejected an operation from a protocol");
         }
         let _ = reply.send(result);
+    }
+
+    /// Validates and records authoritative hourly summaries pushed by `protocol` for `unique_id`.
+    fn record_hours(
+        &self,
+        protocol: &ProtocolId,
+        unique_id: &UniqueId,
+        hours: Vec<irori_protocol::PastHour>,
+    ) -> Result<(), Rejected> {
+        if hours.len() > irori_protocol::history::MAX_PAST_HOURS {
+            return Err(Rejected(format!(
+                "hourly readings for `{unique_id}`: at most {} hours per call, got {}",
+                irori_protocol::history::MAX_PAST_HOURS,
+                hours.len()
+            )));
+        }
+        for hour in &hours {
+            if !hour.value.is_finite()
+                || !hour.min.is_none_or(f64::is_finite)
+                || !hour.max.is_none_or(f64::is_finite)
+            {
+                return Err(Rejected(format!(
+                    "hourly readings for `{unique_id}`: values must be finite numbers"
+                )));
+            }
+        }
+        let target = read(&self.0.home).entity_for_hours(protocol, unique_id)?;
+        let Some((entity_id, class)) = target else {
+            return Ok(());
+        };
+        if hours.is_empty() {
+            return Ok(());
+        }
+        let history = read(&self.0.history).clone();
+        if let Some(history) = history {
+            history.record_hours(&entity_id, class, hours);
+        }
+        Ok(())
     }
 
     fn apply_reports(

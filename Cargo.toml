@@ -25,6 +25,7 @@ members = [
     "extensions/protocols/mqtt",
     "extensions/protocols/switchbot",
     "extensions/protocols/petkit",
+    "extensions/protocols/glowmarkt",
     "extensions/protocols/homeassistant",
     "extensions/protocols/tplink",
     "extensions/protocols/airgradient",
@@ -75,6 +76,7 @@ irori-protocol-matter = { path = "extensions/protocols/matter" }
 irori-protocol-bambu = { path = "extensions/protocols/bambu" }
 irori-protocol-switchbot = { path = "extensions/protocols/switchbot" }
 irori-protocol-petkit = { path = "extensions/protocols/petkit" }
+irori-protocol-glowmarkt = { path = "extensions/protocols/glowmarkt" }
 irori-protocol-homeassistant = { path = "extensions/protocols/homeassistant" }
 irori-assist = { path = "extras/irori-assist" }
 

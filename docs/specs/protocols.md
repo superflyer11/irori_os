@@ -116,6 +116,7 @@ core's process.
 | Remove a device | `unique_id` | Also removes its entities. After a person's unpair it is forgotten for good, as one a person removed. Said on the protocol's own, it is only *gone*: out of the home, with its names, room, floorplan spot and history kept and its entity ids held, back as it was if described again, forgotten after 30 days or when a person says so ([config.md](config.md) §3.2) |
 | Remove an entity | `unique_id` | Out of the home. Its name and history are kept, and its id is held for it until Irori restarts ([config.md](config.md) §3.2) |
 | Report state | `StateReport` (§6.3) | A new value for one of its entities |
+| Record hours | `unique_id`, list of `PastHour` | Authoritative hourly summaries for a numeric sensor whose readings arrive late, stored at each reading's hour rather than when it arrived |
 | Set availability | entity `unique_id`s, or a device `unique_id` for all its entities; `available` \| `unavailable` | §6.4 |
 | Set health | `running`, or `degraded` with a reason | §6.5 |
 | Set waiting | what it found but can't use until a person helps, replacing the last list | §6.6 |
@@ -873,6 +874,7 @@ answered with the same `id`. Sample conversations are in
 | → core | `remove_device`, `remove_entity` | `id`, `unique_id` | It's gone (§5). |
 | → core | `set_availability` | `id`, `target`: `{"device": uid}` or `{"entities": [uid…]}`, `availability` | Which entities can be reached (§6.4). |
 | → core | `state_report` | `report`: `StateReport` | A new state (§6.3). Not answered. |
+| → core | `record_hours` | `id`, `unique_id`, `hours`: `[PastHour…]` | Authoritative hourly summaries for a numeric sensor whose readings arrive late, stored at each reading's hour (§5). |
 | core → | `reply` | `id`, `error`? | The answer to the messages above, and to `store`. |
 | → core | `set_waiting`, `set_unmodeled`, `set_networks` | `waiting` / `unmodeled` / `networks` (lists) | Devices waiting to be added, what it found but doesn't model, the networks it sees (§6.6–§6.8). Each replaces the last. Not answered. |
 | → core | `suggest_layout` | `floors`?, `areas`? (lists) | Floors and rooms it proposes (§6.9). Replaces the last proposal; both empty withdraws it. Not answered. |

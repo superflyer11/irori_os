@@ -1352,7 +1352,8 @@ mod tests {
                     host::Op::SetWaiting(_)
                     | host::Op::SuggestLayout(_)
                     | host::Op::SetActionOpen(..)
-                    | host::Op::SetNetworks(_) => continue,
+                    | host::Op::SetNetworks(_)
+                    | host::Op::RecordHours(..) => continue,
                 };
                 lines.0.lock().expect("not poisoned").push(line);
             }

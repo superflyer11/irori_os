@@ -1328,6 +1328,42 @@ impl Home {
 
     // --- State ----------------------------------------------------------------------------
 
+    /// Checks whether `unique_id` belongs to `protocol` and accepts protocol-supplied hourly
+    /// summaries. Returns `Ok(None)` when the entity belongs to a found (unadded) device so the
+    /// protocol can still push readings without failing before the owner adds the device.
+    pub fn entity_for_hours(
+        &self,
+        protocol: &ProtocolId,
+        unique_id: &UniqueId,
+    ) -> Result<Option<(EntityId, irori_types::StateClass)>, Rejected> {
+        if self
+            .found_entities
+            .contains_key(&(protocol.clone(), unique_id.clone()))
+        {
+            return Ok(None);
+        }
+        let id = self.entity_id(protocol, unique_id).ok_or_else(|| {
+            Rejected(format!(
+                "hourly readings for `{unique_id}`: this protocol has no such entity (describe it first)"
+            ))
+        })?;
+        match &self.entities[id].capabilities {
+            irori_types::Capabilities::Sensor(sensor)
+                if sensor.value_type == irori_types::SensorValueType::Number =>
+            {
+                let class = sensor.state_class.ok_or_else(|| {
+                    Rejected(format!(
+                        "hourly readings for `{unique_id}`: sensor has no state_class"
+                    ))
+                })?;
+                Ok(Some((id.clone(), class)))
+            }
+            _ => Err(Rejected(format!(
+                "hourly readings for `{unique_id}`: only numeric sensors accept hourly readings"
+            ))),
+        }
+    }
+
     pub fn report_state(
         &mut self,
         protocol: &ProtocolId,

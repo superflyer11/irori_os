@@ -161,6 +161,18 @@ network = [
 ]
 
 [[extension]]
+id = "glowmarkt"
+name = "Hildebrand Glow"
+category = "protocol"
+description = "UK smart meters through Hildebrand Glow (Glowmarkt): whole-house electricity and gas energy sensors (kWh) with hourly history, without extra hardware."
+version = "0.1.0"
+source = "extensions/protocols/glowmarkt"
+crate = "irori-protocol-glowmarkt"
+bin = "irori-ext-glowmarkt"
+# Its manifest's `permissions.network`: the card says it uses the internet.
+network = ["api.glowmarkt.com"]
+
+[[extension]]
 id = "automations"
 name = "Automations"
 category = "automation"

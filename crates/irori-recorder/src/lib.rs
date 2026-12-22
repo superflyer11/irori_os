@@ -253,6 +253,14 @@ enum Job {
         entity_id: EntityId,
         hours: Vec<SummaryPoint>,
     },
+    /// Authoritative hourly summaries pushed by a protocol whose readings arrive late. Updates
+    /// matching hours in place and marks the entity externally summarized so raw state changes
+    /// don't overwrite them.
+    RecordHours {
+        entity_id: EntityId,
+        class: StateClass,
+        hours: Vec<SummaryPoint>,
+    },
     /// What `from` recorded between `since` (or always) and `until` becomes `to`'s, in place
     /// of what `to` recorded then.
     Move {
@@ -357,7 +365,8 @@ fn abandon(job: Job) {
         | Job::Notice { .. }
         | Job::Convert { .. }
         | Job::Move { .. }
-        | Job::Hours { .. } => {}
+        | Job::Hours { .. }
+        | Job::RecordHours { .. } => {}
     }
 }
 
@@ -582,6 +591,23 @@ impl Recorder {
                 hours,
             },
             "a bridge's hourly summaries were not kept",
+        );
+    }
+
+    /// Stores authoritative hourly summaries from a protocol whose readings arrive late, each at
+    /// the hour it belongs to. Existing rows for the same hour are updated in place, and the
+    /// entity is marked externally summarized so arrival-time state changes do not overwrite them.
+    pub fn record_hours(&self, entity_id: &EntityId, class: StateClass, hours: Vec<SummaryPoint>) {
+        if hours.is_empty() {
+            return;
+        }
+        self.enqueue(
+            Job::RecordHours {
+                entity_id: entity_id.clone(),
+                class,
+                hours,
+            },
+            "hourly readings were not kept",
         );
     }
 
@@ -907,6 +933,17 @@ fn apply(
         Job::Hours { entity_id, hours } => {
             note_write(last_write_ok, keep_hours(connection, &entity_id, &hours));
         }
+        Job::RecordHours {
+            entity_id,
+            class,
+            hours,
+        } => {
+            write_batch(connection, batch, last_write_ok);
+            note_write(
+                last_write_ok,
+                record_hours(connection, &entity_id, class, &hours),
+            );
+        }
         Job::Move {
             from,
             to,
@@ -1131,6 +1168,57 @@ fn keep_hours(
                 "INSERT OR IGNORE INTO statistics (entity_id, start_ns, mean, min, max)
                  VALUES (?1, ?2, ?3, ?4, ?5)",
                 rusqlite::params![entity_id.as_str(), start, hour.value, hour.min, hour.max],
+            )
+            .map_err(text)?;
+    }
+    transaction.commit().map_err(text)
+}
+
+/// See [`Recorder::record_hours`]. Marks the entity externally summarized so `stats::compile`
+/// never overwrites these rows with arrival-time rollups, and upserts each hour at its aligned
+/// hour start.
+fn record_hours(
+    connection: &mut Connection,
+    entity_id: &EntityId,
+    class: StateClass,
+    hours: &[SummaryPoint],
+) -> Result<(), String> {
+    let text = |error: rusqlite::Error| error.to_string();
+    let transaction = connection.transaction().map_err(text)?;
+    transaction
+        .execute(
+            "INSERT INTO statistic_entities (entity_id, class, compiled_until_ns)
+             VALUES (?1, 'external', 0)
+             ON CONFLICT(entity_id) DO UPDATE SET class = 'external'",
+            rusqlite::params![entity_id.as_str()],
+        )
+        .map_err(text)?;
+    transaction
+        .execute(
+            "DELETE FROM statistics_short_term WHERE entity_id = ?1",
+            rusqlite::params![entity_id.as_str()],
+        )
+        .map_err(text)?;
+    for hour in hours {
+        if !hour.value.is_finite() {
+            continue;
+        }
+        let Some(ns) = nanos(hour.start) else {
+            continue;
+        };
+        let start = stats::align_down(ns, stats::HOUR_NS);
+        let (mean, min, max, sum) = match class {
+            StateClass::Measurement => (Some(hour.value), hour.min, hour.max, None),
+            StateClass::Total | StateClass::TotalIncreasing => (None, None, None, Some(hour.value)),
+        };
+        transaction
+            .execute(
+                "INSERT INTO statistics (entity_id, start_ns, mean, min, max, sum, last)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, NULL)
+                 ON CONFLICT(entity_id, start_ns) DO UPDATE SET
+                    mean = excluded.mean, min = excluded.min, max = excluded.max,
+                    sum = excluded.sum, last = excluded.last",
+                rusqlite::params![entity_id.as_str(), start, mean, min, max, sum],
             )
             .map_err(text)?;
     }
@@ -2285,5 +2373,67 @@ mod tests {
             )
             .expect("the finished sensor can be counted");
         assert_eq!(done, 0, "a finished hour's five-minute rows are deleted");
+    }
+
+    #[test]
+    fn record_hours_stores_late_readings_at_their_hour_and_updates_in_place() {
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let recorder = open(&dir);
+        let energy = entity("sensor.electricity");
+
+        // Arrival-time state changes at 16:30 should NOT overwrite the authoritative 14:00 hour.
+        recorder.notice(&energy, StateClass::TotalIncreasing);
+        recorder.append_with(
+            reading("sensor.electricity", 1.2, at("2026-12-01T16:30:00Z")),
+            Some(StateClass::TotalIncreasing),
+        );
+        recorder.record_hours(
+            &energy,
+            StateClass::TotalIncreasing,
+            vec![
+                SummaryPoint {
+                    start: at("2026-12-01T14:00:00Z"),
+                    value: 0.42,
+                    min: None,
+                    max: None,
+                },
+                SummaryPoint {
+                    start: at("2026-12-01T15:15:00Z"),
+                    value: 0.35,
+                    min: None,
+                    max: None,
+                },
+            ],
+        );
+        // A late update for 14:00 replaces the partial value in place.
+        recorder.record_hours(
+            &energy,
+            StateClass::TotalIncreasing,
+            vec![SummaryPoint {
+                start: at("2026-12-01T14:00:00Z"),
+                value: 0.68,
+                min: None,
+                max: None,
+            }],
+        );
+
+        let points = recorder.summaries(&energy, at("2026-12-01T00:00:00Z"));
+        assert_eq!(
+            points,
+            vec![
+                SummaryPoint {
+                    start: at("2026-12-01T14:00:00Z"),
+                    value: 0.68,
+                    min: None,
+                    max: None,
+                },
+                SummaryPoint {
+                    start: at("2026-12-01T15:00:00Z"),
+                    value: 0.35,
+                    min: None,
+                    max: None,
+                },
+            ]
+        );
     }
 }

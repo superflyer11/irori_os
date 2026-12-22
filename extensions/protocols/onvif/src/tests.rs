@@ -107,7 +107,8 @@ async fn world(settings: Settings, store: &Store) -> World {
                 | host::Op::SuggestLayout(_)
                 | host::Op::SetNetworks(_)
                 | host::Op::SetActionOpen(_, _)
-                | host::Op::SetAvailableActions(_) => {}
+                | host::Op::SetAvailableActions(_)
+                | host::Op::RecordHours(_, _, _) => {}
             }
         }
     });

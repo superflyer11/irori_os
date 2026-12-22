@@ -2136,6 +2136,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "irori-protocol-glowmarkt"
+version = "0.0.0"
+dependencies = [
+ "irori-cloud",
+ "irori-protocol",
+ "irori-types",
+ "jiff",
+ "schemars",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
 name = "irori-protocol-homeassistant"
 version = "0.0.0"
 dependencies = [
@@ -5358,6 +5374,7 @@ dependencies = [
  "irori-protocol-bambu",
  "irori-protocol-cast",
  "irori-protocol-echonet",
+ "irori-protocol-glowmarkt",
  "irori-protocol-homeassistant",
  "irori-protocol-matter",
  "irori-protocol-mqtt",

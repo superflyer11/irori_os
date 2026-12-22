@@ -255,6 +255,9 @@ fn list_tracked(connection: &Connection, only: Option<&EntityId>) -> Result<Vec<
     let mut tracked = Vec::new();
     for row in rows {
         let (entity_id, class, compiled_until) = row.map_err(|error| error.to_string())?;
+        if class == "external" {
+            continue;
+        }
         let Some(class) = class_from(&class) else {
             tracing::warn!(entity = %entity_id, class, "a statistic has a class this recorder does not know");
             continue;

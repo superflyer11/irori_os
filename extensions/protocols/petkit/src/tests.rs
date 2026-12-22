@@ -121,7 +121,8 @@ async fn world(fake: Option<&Fake>, stored: BTreeMap<String, Value>, timing: Tim
                 | host::Op::SuggestLayout(_)
                 | host::Op::SetNetworks(_)
                 | host::Op::SetActionOpen(_, _)
-                | host::Op::SetAvailableActions(_) => {}
+                | host::Op::SetAvailableActions(_)
+                | host::Op::RecordHours(_, _, _) => {}
                 host::Op::Load(key, reply) => {
                     let _ = reply.send(Ok(stored.get(&key).cloned()));
                 }

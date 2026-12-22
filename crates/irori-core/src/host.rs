@@ -2587,6 +2587,7 @@ async fn apply_from_ext(
         | FromExt::RemoveDevice { id, .. }
         | FromExt::RemoveEntity { id, .. }
         | FromExt::SetAvailability { id, .. }
+        | FromExt::RecordHours { id, .. }
         | FromExt::Load { id, .. }
         | FromExt::Store { id, .. } => Some(*id),
         _ => None,
@@ -2643,6 +2644,18 @@ async fn apply_from_ext(
                 protocol,
                 kinds,
                 Op::SetAvailability(target, availability, reply),
+            );
+            Ok(Some(reply_message(reply_id, rx).await))
+        }
+        FromExt::RecordHours {
+            unique_id, hours, ..
+        } => {
+            let (reply, rx) = oneshot::channel();
+            core.apply_op(
+                extension,
+                protocol,
+                kinds,
+                Op::RecordHours(unique_id, hours, reply),
             );
             Ok(Some(reply_message(reply_id, rx).await))
         }

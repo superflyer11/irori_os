@@ -1,0 +1,28 @@
+[package]
+name = "irori-protocol-glowmarkt"
+description = "UK smart meters through Hildebrand Glow (Glowmarkt)."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+repository.workspace = true
+license.workspace = true
+
+[dependencies]
+irori-types.workspace = true
+irori-protocol.workspace = true
+irori-cloud.workspace = true
+
+jiff.workspace = true
+schemars.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+
+[[bin]]
+name = "irori-ext-glowmarkt"
+path = "src/main.rs"
+
+[lints]
+workspace = true

@@ -394,6 +394,7 @@ impl EngineLink {
             | FromExt::RemoveDevice { id, .. }
             | FromExt::RemoveEntity { id, .. }
             | FromExt::SetAvailability { id, .. }
+            | FromExt::RecordHours { id, .. }
                 if !self.is_protocol =>
             {
                 let _ = self.out_tx.send(ToExt::Reply {

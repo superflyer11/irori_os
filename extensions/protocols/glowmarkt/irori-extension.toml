@@ -1,0 +1,20 @@
+[extension]
+id = "glowmarkt"
+name = "Hildebrand Glow"
+version = "0.1.0"
+irori = ">=1.6.0"
+# 1.6.0 is the first core whose network map has a vendor's cloud on it.
+description = "UK smart meters through Hildebrand Glow (Glowmarkt): whole-house electricity and gas energy sensors (kWh) with hourly history, without extra hardware."
+config_schema = "config.schema.json"
+icon = "icon.svg"
+
+# Readings come from Hildebrand Glow's Glowmarkt cloud (UK DCC smart meter data).
+# The username, password, and session token stay on this machine in secrets / private storage.
+[[contributes.protocol]]
+iot_class = "cloud_polling"
+entity_kinds = ["sensor"]
+history = true
+run = { command = "bin/irori-ext-glowmarkt" }
+
+[permissions]
+network = ["api.glowmarkt.com"]

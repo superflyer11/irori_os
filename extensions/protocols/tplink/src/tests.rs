@@ -101,7 +101,8 @@ async fn world_with(settings: Settings, budget: Duration) -> World {
                 | host::Op::SuggestLayout(_)
                 | host::Op::SetActionOpen(_, _)
                 | host::Op::SetAvailableActions(_)
-                | host::Op::SetNetworks(_) => {}
+                | host::Op::SetNetworks(_)
+                | host::Op::RecordHours(_, _, _) => {}
                 host::Op::Load(_, reply) => {
                     let _ = reply.send(Ok(None));
                 }

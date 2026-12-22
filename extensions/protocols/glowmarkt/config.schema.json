@@ -1,0 +1,49 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Settings",
+  "type": "object",
+  "properties": {
+    "daily_calls": {
+      "title": "Calls a day",
+      "description": "Maximum Glowmarkt API calls per day. Each poll uses one call per meter resource\n(electricity and gas).",
+      "type": "integer",
+      "format": "uint32",
+      "default": 240,
+      "maximum": 1000,
+      "minimum": 50
+    },
+    "password": {
+      "title": "Password",
+      "description": "Password of your Hildebrand Glow / Bright account.",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Secret"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "poll_interval_minutes": {
+      "title": "Poll interval (minutes)",
+      "description": "How often to check Glowmarkt for new hourly readings, in minutes. UK DCC data updates\nroughly every 30 minutes.",
+      "type": "integer",
+      "format": "uint32",
+      "default": 30,
+      "maximum": 180,
+      "minimum": 15
+    },
+    "username": {
+      "title": "Username",
+      "description": "Username or email address of your Hildebrand Glow / Bright account.",
+      "type": "string",
+      "default": ""
+    }
+  },
+  "$defs": {
+    "Secret": {
+      "type": "string",
+      "writeOnly": true
+    }
+  }
+}

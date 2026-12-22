@@ -323,6 +323,36 @@
       ]
     },
     {
+      "description": "Authoritative hourly summaries for one entity, each stored at the hour it belongs to.",
+      "type": "object",
+      "properties": {
+        "hours": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/PastHour"
+          }
+        },
+        "id": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "type": {
+          "type": "string",
+          "const": "record_hours"
+        },
+        "unique_id": {
+          "$ref": "#/$defs/UniqueId"
+        }
+      },
+      "required": [
+        "type",
+        "id",
+        "unique_id",
+        "hours"
+      ]
+    },
+    {
       "type": "object",
       "properties": {
         "error": {

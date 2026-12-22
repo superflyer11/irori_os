@@ -293,6 +293,24 @@ impl irori_core::HistorySource for History {
         off_the_runtime(move || recorder.last(&entity_id))
             .filter(|state| !state.attributes.keys().any(|key| key.as_str() == PRESSED))
     }
+
+    fn record_hours(
+        &self,
+        entity_id: &EntityId,
+        class: StateClass,
+        hours: Vec<irori_protocol::PastHour>,
+    ) {
+        let points = hours
+            .into_iter()
+            .map(|hour| irori_recorder::SummaryPoint {
+                start: hour.start,
+                value: hour.value,
+                min: hour.min,
+                max: hour.max,
+            })
+            .collect();
+        self.recorder.record_hours(entity_id, class, points);
+    }
 }
 
 /// A history read waits on the writer thread. On the multi-thread runtime that wait must not

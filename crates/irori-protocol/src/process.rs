@@ -95,6 +95,12 @@ pub enum FromExt {
     StateReport {
         report: StateReport,
     },
+    /// Authoritative hourly summaries for one entity, each stored at the hour it belongs to.
+    RecordHours {
+        id: u64,
+        unique_id: UniqueId,
+        hours: Vec<crate::PastHour>,
+    },
     ServiceResult {
         id: u64,
         #[serde(default)]
@@ -1198,6 +1204,17 @@ impl Pending {
                     id,
                     target,
                     availability,
+                })
+            }
+            Op::RecordHours(unique_id, hours, reply) => {
+                self.replies
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .insert(id, reply);
+                Some(FromExt::RecordHours {
+                    id,
+                    unique_id,
+                    hours,
                 })
             }
             Op::SetHealth(health) => Some(FromExt::SetHealth { health }),

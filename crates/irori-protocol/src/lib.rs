@@ -850,6 +850,19 @@ impl ProtocolContext {
         self.reports.push(report);
     }
 
+    /// Stores authoritative hourly summaries for one of its numeric sensors, each at the hour it
+    /// belongs to (`docs/specs/protocols.md` §5). Intended for meters and cloud services whose
+    /// readings arrive late: writing an hour again updates it in place, and the recorder stops
+    /// rolling arrival-time state changes into summaries for that entity.
+    pub async fn record_hours(
+        &self,
+        unique_id: UniqueId,
+        hours: Vec<PastHour>,
+    ) -> Result<(), Rejected> {
+        self.request(|reply| host::Op::RecordHours(unique_id, hours, reply))
+            .await
+    }
+
     /// The next service call, or `None` once the protocol should stop. After `None`, finish
     /// up and return from `run` within 5 seconds.
     pub async fn next_call(&mut self) -> Option<IncomingCall> {
@@ -1220,6 +1233,8 @@ pub mod host {
         ),
         /// `None` forgets the key.
         Store(String, Option<serde_json::Value>, Reply),
+        /// Authoritative hourly summaries for one entity, stored at each reading's hour.
+        RecordHours(UniqueId, Vec<crate::PastHour>, Reply),
     }
 
     /// Bounded, so a runaway protocol waits instead of growing the core's memory.

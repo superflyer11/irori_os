@@ -894,7 +894,8 @@ mod tests {
                     | irori_protocol::host::Op::SuggestLayout(_)
                     | irori_protocol::host::Op::SetNetworks(_)
                     | irori_protocol::host::Op::SetActionOpen(_, _)
-                    | irori_protocol::host::Op::SetAvailableActions(_) => {}
+                    | irori_protocol::host::Op::SetAvailableActions(_)
+                    | irori_protocol::host::Op::RecordHours(_, _, _) => {}
                     irori_protocol::host::Op::Load(_, reply) => {
                         let _ = reply.send(Ok(None));
                     }
@@ -1024,7 +1025,8 @@ mod tests {
                     | irori_protocol::host::Op::SuggestLayout(_)
                     | irori_protocol::host::Op::SetNetworks(_)
                     | irori_protocol::host::Op::SetActionOpen(_, _)
-                    | irori_protocol::host::Op::SetAvailableActions(_) => {}
+                    | irori_protocol::host::Op::SetAvailableActions(_)
+                    | irori_protocol::host::Op::RecordHours(_, _, _) => {}
                     irori_protocol::host::Op::Load(_, reply) => {
                         let _ = reply.send(Ok(None));
                     }
@@ -1143,7 +1145,8 @@ mod tests {
                     | irori_protocol::host::Op::SuggestLayout(_)
                     | irori_protocol::host::Op::SetNetworks(_)
                     | irori_protocol::host::Op::SetActionOpen(_, _)
-                    | irori_protocol::host::Op::SetAvailableActions(_) => {}
+                    | irori_protocol::host::Op::SetAvailableActions(_)
+                    | irori_protocol::host::Op::RecordHours(_, _, _) => {}
                     irori_protocol::host::Op::Load(_, reply) => {
                         let _ = reply.send(Ok(None));
                     }
