@@ -24,7 +24,7 @@ use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use axum::{Extension, Json};
-use irori_types::{ApiScope, ExtensionId, Name, Role, TokenId, User, UserId};
+use irori_types::{ApiScope, AreaId, ExtensionId, Name, Role, TokenId, User, UserId};
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
@@ -84,18 +84,23 @@ pub struct TokenGrant {
     pub name: String,
     /// Set when the token exists only to connect this extension.
     pub extension: Option<ExtensionId>,
+    /// The rooms it may see and control, or `None` for the whole home.
+    pub areas: Option<Vec<AreaId>>,
 }
 
 impl Actor {
-    /// How much of the home this request may see and use (`docs/specs/access.md` §1).
+    /// How much of the home this request may see and use (`docs/specs/access.md` §1, §5).
     ///
-    /// An owner has all of it, so does a token (it is limited by its scopes, not its person's
-    /// rooms: `docs/specs/access.md` §5), and so does anybody in an open home. A person signed in
-    /// gets what their rooms hold. Nobody gets nothing, so a request without anyone behind it
-    /// can't turn into the whole home by a mistake somewhere else.
+    /// An owner has all of it, and so does anybody in an open home. A token gets what its rooms
+    /// hold (absent: the whole home, limited by its scopes). A person signed in gets what their
+    /// rooms hold. Nobody gets nothing, so a request without anyone behind it can't turn into the
+    /// whole home by a mistake somewhere else.
     pub fn reach(&self, core: &irori_core::Core) -> irori_core::Reach {
-        if self.owner || self.token.is_some() {
+        if self.owner {
             return irori_core::Reach::Whole;
+        }
+        if let Some(token) = &self.token {
+            return core.reach_for(token.areas.as_deref());
         }
         match &self.user {
             Some(user) => core.reach_for(user.areas.as_deref()),

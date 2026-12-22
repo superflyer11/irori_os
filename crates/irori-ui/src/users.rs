@@ -75,14 +75,15 @@ pub fn rooms_words(role: Role, rooms: Option<&[AreaId]>, known: &[Area]) -> Stri
 }
 
 /// The rooms to choose from, as buttons: the whole home, or any of the rooms there are. `picked`
-/// is `None` for the whole home. Choosing the last room off leaves none, which is a person who can
-/// sign in and sees nothing, and the form says so.
-fn rooms_picker(
+/// is `None` for the whole home. Choosing the last room off leaves none, and the form says so.
+pub(crate) fn rooms_picker_for(
     picked: RwSignal<Option<BTreeSet<AreaId>>>,
     known: Signal<Vec<Area>>,
+    label: &'static str,
+    empty_note: &'static str,
 ) -> impl IntoView {
     view! {
-        <div class="choices" role="group" aria-label="The rooms they have">
+        <div class="choices" role="group" aria-label=label>
             <button
                 type="button"
                 aria-pressed=move || picked.with(Option::is_none).to_string()
@@ -117,9 +118,21 @@ fn rooms_picker(
             </For>
         </div>
         {move || picked.with(|rooms| rooms.as_ref().is_some_and(BTreeSet::is_empty)).then(|| view! {
-            <p class="muted small">"No rooms: they can sign in and see nothing."</p>
+            <p class="muted small">{empty_note}</p>
         })}
     }
+}
+
+fn rooms_picker(
+    picked: RwSignal<Option<BTreeSet<AreaId>>>,
+    known: Signal<Vec<Area>>,
+) -> impl IntoView {
+    rooms_picker_for(
+        picked,
+        known,
+        "The rooms they have",
+        "No rooms: they can sign in and see nothing.",
+    )
 }
 
 /// Everyone, as last fetched. Kept above the row so its folded state can say how it stands.

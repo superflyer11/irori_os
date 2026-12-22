@@ -387,4 +387,33 @@ mod tests {
         );
         Ok(())
     }
+
+    /// A v1 database with tokens written before tokens had rooms upgrades cleanly: existing
+    /// tokens stay, with `areas` NULL (the whole home).
+    #[test]
+    fn a_v1_database_keeps_existing_tokens_as_whole_home() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("irori.db");
+        {
+            let conn = Connection::open(&path)?;
+            migrations::run(&conn, &migrations::MIGRATIONS[..1])?;
+            assert_eq!(migrations::version(&conn)?, 1);
+            conn.execute(
+                "INSERT INTO tokens (token_hash, id, name, user, scopes, extension, created)
+                 VALUES ('hash1', 'tablet', 'Tablet', 'nico', '[\"states:read\"]', NULL, 42)",
+                [],
+            )?;
+        }
+        open(dir.path())?;
+        let conn = Connection::open(&path)?;
+        assert_eq!(migrations::version(&conn)?, migrations::LATEST);
+        let (id, areas): (String, Option<String>) = conn.query_row(
+            "SELECT id, areas FROM tokens WHERE token_hash = 'hash1'",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?;
+        assert_eq!(id, "tablet");
+        assert_eq!(areas, None);
+        Ok(())
+    }
 }

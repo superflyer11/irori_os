@@ -87,7 +87,7 @@ refuses unless `--yes` is set. `--yes` does not skip the full-access sentence.
 | `watch` | State changes until Ctrl-C. |
 | `extensions` | Catalog, install, install from a URL, uninstall, settings, secrets, actions, log. |
 | `helpers` | The values Irori keeps itself. `list`; `add <kind> <name>` with that kind's settings (`--min`, `--max`, `--step`, `--unit`, `--option`, `--initial`…); `set <kind> <id>` to change them; `remove <kind> <id>`. Kinds: `toggle`, `number`, `counter`, `choice`, `text`, `button`, `date`, `time`, `datetime`, `timer` (its length is `--step`, in seconds), `schedule`, `group`, `threshold`, `trend`, `meter`, `integral`, `derivative`, `statistics`, `history`, `mould-risk`. Any setting can be given as `--set key=value`, a value reading as JSON where it does: `irori helpers add threshold "Too warm" --set source=sensor.lounge --set above=26`. `helpers toggle add|remove` still works. |
-| `token` | List, create, revoke. The secret is printed once. |
+| `token` | List, create, revoke. The secret is printed once. A program token may be limited to some rooms with `--areas hall,study` or `--no-rooms`. |
 | `users` | List, add, edit, remove. A person may be given only some rooms: `add Leo --areas hall,study`; `edit leo --areas hall`, `--no-rooms` (can sign in and sees nothing), `--whole-home` (all of it again). `list` says which rooms each person has. See `docs/specs/access.md`. |
 | `place` | Show, or set coordinates, an optional label, and a time zone. No map search. |
 | `recorder` | How long history is kept. |

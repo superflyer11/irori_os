@@ -42,10 +42,15 @@ pub(super) struct AppEntry {
 pub(super) async fn list(
     State(state): State<AppState>,
     axum::Extension(who): axum::Extension<Actor>,
+    axum::Extension(reach): axum::Extension<irori_core::Reach>,
 ) -> Json<Vec<AppEntry>> {
+    // A token limited to some rooms has no extension pages (`docs/specs/access.md` §2, §5).
+    if who.token.is_some() && !reach.is_whole() {
+        return Json(Vec::new());
+    }
     // An extension's page is the owner's until it says it limits what a regular user can do
-    // with it and the home trusts it to (`docs/specs/access.md` §4.1). A program's token
-    // lists them all: it is limited by its scopes, not by a person's rooms.
+    // with it and the home trusts it to (`docs/specs/access.md` §4.1). A whole-home token
+    // lists them all: it is limited by its scopes.
     let everything = who.owner || who.token.is_some();
     let packages = state.0.host.packages_dir().to_path_buf();
     let mut entries: Vec<AppEntry> = state

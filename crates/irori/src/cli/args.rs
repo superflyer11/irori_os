@@ -681,6 +681,12 @@ pub enum TokenCmd {
         /// A token that can only open `/api/extension` for this extension.
         #[arg(long)]
         extension: Option<String>,
+        /// The rooms it has, by id, separated by commas. Left out, it has the whole home.
+        #[arg(long, value_delimiter = ',', conflicts_with_all = ["no_rooms", "extension"])]
+        areas: Vec<String>,
+        /// No rooms at all: it sees nothing.
+        #[arg(long, conflicts_with = "extension")]
+        no_rooms: bool,
     },
     Revoke {
         id: String,
@@ -963,5 +969,86 @@ mod tests {
         assert!(users(&["edit", "leo", "--areas", "hall", "--whole-home"]).is_err());
         assert!(users(&["edit", "leo", "--no-rooms", "--whole-home"]).is_err());
         assert!(users(&["add", "Leo", "--areas", "hall", "--no-rooms"]).is_err());
+    }
+
+    fn token(args: &[&str]) -> Result<TokenCmd, clap::Error> {
+        let mut line = vec!["irori", "token"];
+        line.extend_from_slice(args);
+        match Cli::try_parse_from(line)?.command {
+            Command::Token(token) => Ok(token.cmd),
+            other => panic!("not the token command: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_tokens_rooms_are_said_one_way_each() {
+        let Ok(TokenCmd::Create {
+            areas, no_rooms, ..
+        }) = token(&[
+            "create",
+            "--name",
+            "Tablet",
+            "--scope",
+            "states:read",
+            "--areas",
+            "hall,study",
+        ])
+        else {
+            panic!("token create with areas parses");
+        };
+        assert_eq!(areas, ["hall", "study"]);
+        assert!(!no_rooms);
+
+        let Ok(TokenCmd::Create {
+            areas, no_rooms, ..
+        }) = token(&[
+            "create",
+            "--name",
+            "Empty",
+            "--scope",
+            "states:read",
+            "--no-rooms",
+        ])
+        else {
+            panic!("token create with no-rooms parses");
+        };
+        assert!(no_rooms && areas.is_empty());
+
+        assert!(
+            token(&[
+                "create",
+                "--name",
+                "Bad",
+                "--scope",
+                "states:read",
+                "--areas",
+                "hall",
+                "--no-rooms",
+            ])
+            .is_err()
+        );
+        assert!(
+            token(&[
+                "create",
+                "--name",
+                "Bad",
+                "--extension",
+                "demo",
+                "--areas",
+                "hall",
+            ])
+            .is_err()
+        );
+        assert!(
+            token(&[
+                "create",
+                "--name",
+                "Bad",
+                "--extension",
+                "demo",
+                "--no-rooms",
+            ])
+            .is_err()
+        );
     }
 }

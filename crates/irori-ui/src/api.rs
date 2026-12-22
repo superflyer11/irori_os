@@ -2728,6 +2728,8 @@ pub struct TokenRow {
     pub scopes: Vec<irori_types::ApiScope>,
     #[serde(default)]
     pub extension: Option<irori_types::ExtensionId>,
+    #[serde(default)]
+    pub areas: Option<Vec<irori_types::AreaId>>,
     pub created: u64,
 }
 

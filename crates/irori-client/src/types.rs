@@ -178,6 +178,8 @@ pub struct TokenRow {
     pub scopes: Vec<irori_types::ApiScope>,
     #[serde(default)]
     pub extension: Option<ExtensionId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub areas: Option<Vec<irori_types::AreaId>>,
     pub created: u64,
 }
 

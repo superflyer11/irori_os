@@ -13,7 +13,7 @@ use axum::extract::{Path, State};
 use axum::http::{HeaderMap, Method, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::{Extension, Json};
-use irori_types::{ApiScope, ExtensionId, Name, TokenId, UserId};
+use irori_types::{ApiScope, AreaId, ExtensionId, Name, TokenId, UserId};
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 
@@ -32,6 +32,9 @@ pub(super) struct NewToken {
     scopes: Vec<ApiScope>,
     #[serde(default)]
     extension: Option<ExtensionId>,
+    /// The rooms it may see and control. Left out: the whole home (`docs/specs/access.md` §5).
+    #[serde(default)]
+    areas: Option<Vec<AreaId>>,
 }
 
 /// A token as the page lists it. No secret.
@@ -43,6 +46,8 @@ pub(super) struct TokenView {
     scopes: Vec<ApiScope>,
     #[serde(skip_serializing_if = "Option::is_none")]
     extension: Option<ExtensionId>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    areas: Option<Vec<AreaId>>,
     created: u64,
 }
 
@@ -62,6 +67,8 @@ struct AccessToken {
     user: UserId,
     scopes: Vec<ApiScope>,
     extension: Option<ExtensionId>,
+    /// The rooms it may see and control, or `None` for the whole home.
+    areas: Option<Vec<AreaId>>,
     /// Seconds since 1970.
     created: u64,
 }
@@ -102,6 +109,7 @@ fn view(token: &AccessToken) -> TokenView {
         user: token.user.clone(),
         scopes: token.scopes.clone(),
         extension: token.extension.clone(),
+        areas: token.areas.clone(),
         created: token.created,
     }
 }
@@ -137,8 +145,9 @@ impl TokenStore {
 
     fn load(&self) -> rusqlite::Result<HashMap<String, AccessToken>> {
         let conn = self.conn()?;
-        let mut rows = conn
-            .prepare("SELECT token_hash, id, name, user, scopes, extension, created FROM tokens")?;
+        let mut rows = conn.prepare(
+            "SELECT token_hash, id, name, user, scopes, extension, areas, created FROM tokens",
+        )?;
         let tokens = rows
             .query_map([], |row| {
                 Ok((
@@ -148,28 +157,36 @@ impl TokenStore {
                     row.get::<_, String>(3)?,
                     row.get::<_, String>(4)?,
                     row.get::<_, Option<String>>(5)?,
-                    row.get::<_, i64>(6)?,
+                    row.get::<_, Option<String>>(6)?,
+                    row.get::<_, i64>(7)?,
                 ))
             })?
             .filter_map(Result::ok)
-            .filter_map(|(hash, id, name, user, scopes, extension, created)| {
-                let scopes = serde_json::from_str::<Vec<ApiScope>>(&scopes).ok()?;
-                let extension = match extension {
-                    Some(id) => Some(ExtensionId::try_from(id).ok()?),
-                    None => None,
-                };
-                Some((
-                    hash,
-                    AccessToken {
-                        id: TokenId::try_from(id).ok()?,
-                        name,
-                        user: UserId::try_from(user).ok()?,
-                        scopes,
-                        extension,
-                        created: u64::try_from(created).ok()?,
-                    },
-                ))
-            })
+            .filter_map(
+                |(hash, id, name, user, scopes, extension, areas, created)| {
+                    let scopes = serde_json::from_str::<Vec<ApiScope>>(&scopes).ok()?;
+                    let extension = match extension {
+                        Some(id) => Some(ExtensionId::try_from(id).ok()?),
+                        None => None,
+                    };
+                    let areas = match areas {
+                        Some(json) => Some(serde_json::from_str::<Vec<AreaId>>(&json).ok()?),
+                        None => None,
+                    };
+                    Some((
+                        hash,
+                        AccessToken {
+                            id: TokenId::try_from(id).ok()?,
+                            name,
+                            user: UserId::try_from(user).ok()?,
+                            scopes,
+                            extension,
+                            areas,
+                            created: u64::try_from(created).ok()?,
+                        },
+                    ))
+                },
+            )
             .collect();
         Ok(tokens)
     }
@@ -183,6 +200,7 @@ impl TokenStore {
         user: UserId,
         scopes: Vec<ApiScope>,
         extension: Option<ExtensionId>,
+        areas: Option<Vec<AreaId>>,
     ) -> Result<Issued, IssueError> {
         let mut tokens = self.tokens.lock().unwrap_or_else(PoisonError::into_inner);
         if tokens.len() >= MAX_TOKENS {
@@ -202,14 +220,21 @@ impl TokenStore {
             user,
             scopes,
             extension,
+            areas,
             created: auth::now_seconds(),
         };
         let scopes_json = serde_json::to_string(&token.scopes)
             .map_err(|error| IssueError::Store(error.to_string()))?;
+        let areas_json = token
+            .areas
+            .as_ref()
+            .map(serde_json::to_string)
+            .transpose()
+            .map_err(|error| IssueError::Store(error.to_string()))?;
         let stored = self.conn().and_then(|conn| {
             conn.execute(
-                "INSERT INTO tokens (token_hash, id, name, user, scopes, extension, created)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                "INSERT INTO tokens (token_hash, id, name, user, scopes, extension, areas, created)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
                 rusqlite::params![
                     hash,
                     token.id.as_str(),
@@ -217,6 +242,7 @@ impl TokenStore {
                     token.user.as_str(),
                     scopes_json,
                     token.extension.as_ref().map(ExtensionId::as_str),
+                    areas_json,
                     i64::try_from(token.created).unwrap_or(i64::MAX),
                 ],
             )
@@ -276,6 +302,60 @@ impl TokenStore {
         };
         self.drop_tokens(|other, _| other != hash)?;
         Ok(true)
+    }
+
+    /// Takes `area` off every token whose room list names it, leaving an empty list (no rooms,
+    /// not the whole home) when that was its last room. Written in one transaction before memory
+    /// changes, so a failure leaves nothing half-done. Returns the tokens that had the room.
+    pub(super) fn strip_area(&self, area: &AreaId) -> Result<Vec<(TokenId, String)>, String> {
+        let mut tokens = self.tokens.lock().unwrap_or_else(PoisonError::into_inner);
+        let updates: Vec<(String, TokenId, String, Vec<AreaId>, String)> = tokens
+            .iter()
+            .filter_map(|(hash, token)| {
+                let rooms = token.areas.as_ref()?;
+                if !rooms.contains(area) {
+                    return None;
+                }
+                let next: Vec<AreaId> =
+                    rooms.iter().filter(|room| *room != area).cloned().collect();
+                Some((hash, token, next))
+            })
+            .map(|(hash, token, next)| {
+                let json = serde_json::to_string(&next).map_err(|error| error.to_string())?;
+                Ok((
+                    hash.clone(),
+                    token.id.clone(),
+                    token.name.clone(),
+                    next,
+                    json,
+                ))
+            })
+            .collect::<Result<_, String>>()?;
+        if updates.is_empty() {
+            return Ok(Vec::new());
+        }
+        let saved = self.conn().and_then(|mut conn| {
+            let transaction = conn.transaction()?;
+            for (hash, _, _, _, json) in &updates {
+                transaction.execute(
+                    "UPDATE tokens SET areas = ?1 WHERE token_hash = ?2",
+                    rusqlite::params![json, hash],
+                )?;
+            }
+            transaction.commit()
+        });
+        if let Err(error) = saved {
+            tracing::warn!(%error, "could not remove a room from access tokens");
+            return Err(error.to_string());
+        }
+        let mut affected = Vec::with_capacity(updates.len());
+        for (hash, id, name, next, _) in updates {
+            if let Some(token) = tokens.get_mut(&hash) {
+                token.areas = Some(next);
+            }
+            affected.push((id, name));
+        }
+        Ok(affected)
     }
 
     /// Revokes every token that belongs to `user`.
@@ -367,18 +447,47 @@ pub async fn create(
             (scopes, None)
         }
         (true, Some(extension)) => {
+            if ask.areas.is_some() {
+                return refused(
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    "an extension token connects an extension and cannot be limited to rooms"
+                        .to_owned(),
+                );
+            }
             if let Err(why) = state.0.host.connects_in(&extension) {
                 return refused(StatusCode::UNPROCESSABLE_ENTITY, why);
             }
             (Vec::new(), Some(extension))
         }
     };
-    match state
-        .0
-        .auth
-        .tokens
-        .issue(id, name.to_string(), who.user_id(), scopes, extension)
-    {
+    let areas = match ask.areas {
+        Some(asked) => {
+            // whole-home: an owner sets rooms on a token, checked against the home's rooms
+            let have = state.0.core.areas();
+            let mut kept: Vec<AreaId> = Vec::new();
+            for area in asked {
+                if !have.iter().any(|known| known.id == area) {
+                    return refused(
+                        StatusCode::UNPROCESSABLE_ENTITY,
+                        format!("there is no room `{area}`"),
+                    );
+                }
+                if !kept.contains(&area) {
+                    kept.push(area);
+                }
+            }
+            Some(kept)
+        }
+        None => None,
+    };
+    match state.0.auth.tokens.issue(
+        id,
+        name.to_string(),
+        who.user_id(),
+        scopes,
+        extension,
+        areas,
+    ) {
         Ok(issued) => {
             tracing::info!(token = %issued.token.id, "an access token was created");
             // What it can do, never the secret. Kept as the token was called: it is gone from
@@ -386,17 +495,30 @@ pub async fn create(
             trail.target(issued.token.id.as_str());
             trail.detail(match &issued.token.extension {
                 Some(extension) => format!("{}, to connect {extension}", issued.token.name),
-                None => format!(
-                    "{}, with {}",
-                    issued.token.name,
-                    issued
+                None => {
+                    let scopes = issued
                         .token
                         .scopes
                         .iter()
                         .map(ToString::to_string)
                         .collect::<Vec<_>>()
-                        .join(", ")
-                ),
+                        .join(", ");
+                    match &issued.token.areas {
+                        None => format!("{}, with {scopes}", issued.token.name),
+                        Some(areas) if areas.is_empty() => {
+                            format!("{}, with {scopes}, in no rooms", issued.token.name)
+                        }
+                        Some(areas) => format!(
+                            "{}, with {scopes}, in {}",
+                            issued.token.name,
+                            areas
+                                .iter()
+                                .map(AreaId::as_str)
+                                .collect::<Vec<_>>()
+                                .join(", ")
+                        ),
+                    }
+                }
             });
             (
                 StatusCode::CREATED,
@@ -496,9 +618,9 @@ fn token_actor(people: &People, token: &AccessToken) -> Option<Actor> {
     if people.locked() && (user.is_none() || !people.hashes.contains_key(&token.user)) {
         return None;
     }
-    // Only an owner makes a token, and a token is whole-home inside its scopes. Whoever it was
-    // made for is looked at each time it is used: a person made a regular user by a hand edit of
-    // `users.toml`, or by a restore that brought the token back, doesn't keep it.
+    // Only an owner makes a token. Whoever it was made for is looked at each time it is used:
+    // a person made a regular user by a hand edit of `users.toml`, or by a restore that brought
+    // the token back, doesn't keep it.
     if people.locked() && !user.as_ref().is_some_and(|user| user.role.runs_the_home()) {
         return None;
     }
@@ -509,6 +631,7 @@ fn token_actor(people: &People, token: &AccessToken) -> Option<Actor> {
             id: token.id.clone(),
             name: token.name.clone(),
             extension: token.extension.clone(),
+            areas: token.areas.clone(),
         }),
     })
 }

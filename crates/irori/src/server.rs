@@ -629,11 +629,17 @@ async fn entity_history(
     let found = tokio::task::spawn_blocking(move || audit.who_for(&calls))
         .await
         .unwrap_or_default();
-    let me = who.user.as_ref().map(|user| user.id.clone());
     let by = found
         .into_iter()
         .map(|(call, actor)| {
-            let said = if reach.is_whole() || (me.is_some() && actor.person() == me.as_ref()) {
+            let is_me = match (&who.token, &who.user) {
+                (Some(tok), _) => {
+                    matches!(&actor, irori_types::AuditActor::Token { id, .. } if id == &tok.id)
+                }
+                (None, Some(user)) => actor.person() == Some(&user.id),
+                (None, None) => false,
+            };
+            let said = if reach.is_whole() || is_me {
                 actor.to_string()
             } else {
                 "someone".to_owned()
@@ -935,20 +941,35 @@ async fn remove_area(
             Ok(had_it)
         })
         .await;
+    let mut had_names: Vec<String> = Vec::new();
     match stripped {
         // Their open pages were shown the home with that room in it. Closed once the list is
         // written, so the page that reconnects is served the new one.
         Ok(had_it) => {
-            for (user, _) in &had_it {
-                state.0.sockets.close_user_sessions(user, None);
-            }
-            // Said in the log, which an owner reads: whose rooms these were.
-            if !had_it.is_empty() {
-                let names: Vec<&str> = had_it.iter().map(|(_, name)| name.as_str()).collect();
-                trail.detail(format!("no longer a room of {}", names.join(", ")));
+            for (user, name) in had_it {
+                state.0.sockets.close_user_sessions(&user, None);
+                had_names.push(name);
             }
         }
         Err(e) => return edit_failed(e),
+    }
+    match state.0.auth.tokens.strip_area(&id) {
+        Ok(had_it) => {
+            for (token, name) in had_it {
+                state.0.sockets.close_token(&token);
+                had_names.push(format!("token “{name}”"));
+            }
+        }
+        Err(why) => {
+            return refused(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("could not save the change: {why}"),
+            );
+        }
+    }
+    // Said in the log, which an owner reads: whose rooms these were.
+    if !had_names.is_empty() {
+        trail.detail(format!("no longer a room of {}", had_names.join(", ")));
     }
     let removed = state
         .0
@@ -1699,8 +1720,14 @@ fn helper_kind(table: &str) -> Result<&'static irori_helpers::HelperKind, Box<Re
 }
 
 /// Every helper, as it's written in `extensions/helpers.toml`: its kind, its id, its entity,
-/// and its settings.
-async fn list_helpers(State(state): State<AppState>) -> Response {
+/// and its settings. Helpers are in no room, so a caller limited to some rooms sees none.
+async fn list_helpers(
+    State(state): State<AppState>,
+    Extension(reach): Extension<Reach>,
+) -> Response {
+    if !reach.is_whole() {
+        return Json(Vec::<serde_json::Value>::new()).into_response();
+    }
     let file = state.0.config.extension_settings(&HELPERS).await;
     let mut helpers = Vec::new();
     for kind in irori_helpers::KINDS {
@@ -16260,6 +16287,395 @@ mod tests {
         };
         assert_eq!(told(owner).await?, ["Leo", "Mia"]);
         assert_eq!(told(leo).await?, ["Leo", "someone"]);
+        Ok(())
+    }
+
+    /// An access token limited to some rooms sees and controls only what is in them, on every
+    /// surface (HTTP, history, camera, commands, `/api/ws`), logs refusals the way a person's
+    /// are logged, loses a deleted room without regaining it if the room is recreated, and leaves
+    /// whole-home tokens unchanged (`docs/specs/access.md` §5).
+    #[tokio::test]
+    async fn a_room_scoped_token_sees_only_its_rooms_and_logs_refusals() -> anyhow::Result<()> {
+        use futures_util::StreamExt as _;
+
+        let House {
+            server,
+            _host,
+            app,
+            owner,
+            rooms,
+            lamp_entities,
+            hidden,
+            ..
+        } = house_with_a_vault().await?;
+        let hall = rooms[0].clone();
+        let light = lamp_entities
+            .iter()
+            .find(|id| id.starts_with("light."))
+            .cloned()
+            .ok_or_else(|| anyhow::anyhow!("the lamp has a light"))?;
+        let all_scopes = serde_json::json!([
+            "registry:read",
+            "states:read",
+            "services:call",
+            "history:read",
+            "events:read",
+        ]);
+
+        // Validation: unknown room and extension + rooms are refused.
+        let (status, why, _) = ask(
+            &app,
+            "POST",
+            "/api/tokens",
+            Some(serde_json::json!({
+                "name": "Ghost",
+                "scopes": all_scopes,
+                "areas": ["nowhere"],
+            })),
+            Some(&owner),
+            true,
+        )
+        .await?;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{why}");
+        assert!(
+            why["error"].as_str().is_some_and(|e| e.contains("no room")),
+            "{why}"
+        );
+        let (status, why, _) = ask(
+            &app,
+            "POST",
+            "/api/tokens",
+            Some(serde_json::json!({
+                "name": "BadExt",
+                "extension": "demo",
+                "areas": [hall],
+            })),
+            Some(&owner),
+            true,
+        )
+        .await?;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{why}");
+
+        // Create three tokens: hall-only (with duplicate area deduplicated), whole-home, and empty.
+        let (status, hall_tok, _) = ask(
+            &app,
+            "POST",
+            "/api/tokens",
+            Some(serde_json::json!({
+                "name": "Hall tablet",
+                "scopes": all_scopes,
+                "areas": [hall, hall],
+            })),
+            Some(&owner),
+            true,
+        )
+        .await?;
+        assert_eq!(status, StatusCode::CREATED, "{hall_tok}");
+        assert_eq!(hall_tok["areas"], serde_json::json!([hall]));
+        let hall_secret = hall_tok["secret"]
+            .as_str()
+            .ok_or_else(|| anyhow::anyhow!("secret missing: {hall_tok}"))?
+            .to_owned();
+
+        let (status, whole_tok, _) = ask(
+            &app,
+            "POST",
+            "/api/tokens",
+            Some(serde_json::json!({
+                "name": "Whole script",
+                "scopes": all_scopes,
+            })),
+            Some(&owner),
+            true,
+        )
+        .await?;
+        assert_eq!(status, StatusCode::CREATED, "{whole_tok}");
+        assert!(whole_tok.get("areas").is_none(), "{whole_tok}");
+        let whole_secret = whole_tok["secret"]
+            .as_str()
+            .ok_or_else(|| anyhow::anyhow!("secret missing: {whole_tok}"))?
+            .to_owned();
+
+        let (status, empty_tok, _) = ask(
+            &app,
+            "POST",
+            "/api/tokens",
+            Some(serde_json::json!({
+                "name": "Empty script",
+                "scopes": all_scopes,
+                "areas": [],
+            })),
+            Some(&owner),
+            true,
+        )
+        .await?;
+        assert_eq!(status, StatusCode::CREATED, "{empty_tok}");
+        assert_eq!(empty_tok["areas"], serde_json::json!([]));
+        let empty_secret = empty_tok["secret"]
+            .as_str()
+            .ok_or_else(|| anyhow::anyhow!("secret missing: {empty_tok}"))?
+            .to_owned();
+
+        // Whole-home token sees the vault camera and extensions, unchanged.
+        let (status, whole_home) = bearer(&app, "GET", "/api/home", None, &whole_secret).await?;
+        assert_eq!(status, StatusCode::OK);
+        assert!(
+            whole_home.to_string().contains(CAMERA),
+            "whole-home token sees the camera: {whole_home}"
+        );
+        let (status, whole_ext) =
+            bearer(&app, "GET", "/api/extensions", None, &whole_secret).await?;
+        assert_eq!(status, StatusCode::OK);
+        assert!(
+            whole_ext.as_object().is_some_and(|m| !m.is_empty()),
+            "whole-home token sees extensions: {whole_ext}"
+        );
+
+        // Empty-rooms token sees nothing at all.
+        let (status, empty_home) = bearer(&app, "GET", "/api/home", None, &empty_secret).await?;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(empty_home["entities"], serde_json::json!([]));
+        assert_eq!(empty_home["devices"], serde_json::json!([]));
+        assert_eq!(empty_home["areas"], serde_json::json!([]));
+        let (status, _) = bearer(
+            &app,
+            "POST",
+            "/api/command",
+            Some(serde_json::json!({ "entity_id": light, "command": "toggle" })),
+            &empty_secret,
+        )
+        .await?;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+
+        // Hall-only token: every read surface hides everything outside the hall.
+        for path in [
+            "/api/home",
+            "/api/devices",
+            "/api/entities",
+            "/api/states",
+            "/api/areas",
+            "/api/floors",
+            "/api/floorplan",
+            "/api/extensions",
+            "/api/helpers",
+            "/api/apps",
+        ] {
+            let (status, body) = bearer(&app, "GET", path, None, &hall_secret).await?;
+            assert_eq!(status, StatusCode::OK, "{path}: {body}");
+            let text = body.to_string();
+            for secret_id in &hidden {
+                assert!(
+                    !text.contains(secret_id),
+                    "{path} leaked `{secret_id}` to a hall-only token: {body}"
+                );
+            }
+        }
+        // Extensions, helpers and apps are empty for a room-scoped token.
+        let (_, ext_body) = bearer(&app, "GET", "/api/extensions", None, &hall_secret).await?;
+        assert_eq!(ext_body, serde_json::json!({}));
+        let (_, helpers_body) = bearer(&app, "GET", "/api/helpers", None, &hall_secret).await?;
+        assert_eq!(helpers_body, serde_json::json!([]));
+        let (_, apps_body) = bearer(&app, "GET", "/api/apps", None, &hall_secret).await?;
+        assert_eq!(apps_body, serde_json::json!([]));
+
+        // By-id surfaces outside the hall answer 404, same as a nonexistent entity.
+        for path in [
+            format!("/api/history/{CAMERA}"),
+            format!("/api/history/{CAMERA}/summary?since=2026-01-01T00:00:00Z"),
+            format!("/api/entities/{CAMERA}/picture"),
+            format!("/api/entities/{CAMERA}/live"),
+            format!("/api/entities/{CAMERA}/talk"),
+        ] {
+            let (status, _) = bearer(&app, "GET", &path, None, &hall_secret).await?;
+            assert_eq!(status, StatusCode::NOT_FOUND, "{path} should be 404");
+        }
+
+        // Commands: allowed in the hall, 404 outside the hall.
+        let (status, changed) = bearer(
+            &app,
+            "POST",
+            "/api/command",
+            Some(serde_json::json!({ "entity_id": light, "command": "toggle" })),
+            &hall_secret,
+        )
+        .await?;
+        assert_eq!(status, StatusCode::OK, "{changed}");
+        let entity: EntityId = light.parse()?;
+        server
+            .history
+            .record(entity.clone(), serde_json::from_value(changed)?);
+
+        // Also record an owner command on the same light to verify history `by` redaction.
+        let (status, owner_changed, _) = ask(
+            &app,
+            "POST",
+            "/api/command",
+            Some(serde_json::json!({ "entity_id": light, "command": "toggle" })),
+            Some(&owner),
+            true,
+        )
+        .await?;
+        assert_eq!(status, StatusCode::OK, "{owner_changed}");
+        server
+            .history
+            .record(entity.clone(), serde_json::from_value(owner_changed)?);
+
+        let (status, denied_body) = bearer(
+            &app,
+            "POST",
+            "/api/command",
+            Some(serde_json::json!({ "entity_id": CAMERA, "command": "snapshot" })),
+            &hall_secret,
+        )
+        .await?;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{denied_body}");
+
+        // Activity log records the token's allowed command AND its room refusal.
+        let rows = log_of(&app, &owner, |rows| {
+            rows.iter().any(|row| {
+                row["action"] == "command"
+                    && row["actor"]["kind"] == "token"
+                    && row["actor"]["name"] == "Hall tablet"
+                    && row["outcome"] == "denied"
+                    && row["target"] == CAMERA
+            }) && rows.iter().any(|row| {
+                row["action"] == "command"
+                    && row["actor"]["kind"] == "token"
+                    && row["actor"]["name"] == "Hall tablet"
+                    && row["outcome"] == "ok"
+                    && row["target"] == light.as_str()
+            })
+        })
+        .await?;
+        let refusal = rows
+            .iter()
+            .find(|row| {
+                row["action"] == "command"
+                    && row["actor"]["kind"] == "token"
+                    && row["actor"]["name"] == "Hall tablet"
+                    && row["outcome"] == "denied"
+            })
+            .expect("the token's refusal row");
+        assert_eq!(refusal["actor"]["person"]["name"], "Nico");
+        assert!(
+            refusal["detail"]
+                .as_str()
+                .is_some_and(|d| d.contains("not in their rooms")),
+            "{refusal}"
+        );
+
+        // History `by` for a room-scoped token shows itself and "someone" for the owner.
+        let mut by_values = Vec::new();
+        for _ in 0..300 {
+            let (status, history) = bearer(
+                &app,
+                "GET",
+                &format!("/api/history/{light}"),
+                None,
+                &hall_secret,
+            )
+            .await?;
+            assert_eq!(status, StatusCode::OK, "{history}");
+            by_values = history["by"]
+                .as_object()
+                .map(|by| {
+                    by.values()
+                        .filter_map(|v| v.as_str().map(str::to_owned))
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default();
+            if by_values.len() == 2 {
+                by_values.sort();
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert_eq!(
+            by_values.len(),
+            2,
+            "history never populated by: {by_values:?}"
+        );
+        assert!(
+            by_values.iter().any(|v| v == "someone"),
+            "owner's command must be redacted as 'someone': {by_values:?}"
+        );
+        assert!(
+            by_values.iter().any(|v| v.contains("Hall tablet")),
+            "token's own command should still name the token: {by_values:?}"
+        );
+
+        // Live WebSocket: snapshot is filtered, and deleting the room closes the socket and
+        // strips the room (leaving `areas: []`, not whole-home).
+        let address = listen(app.clone()).await?;
+        let auth_header = format!("Bearer {hall_secret}");
+        let mut ws = open_live(address, &[("authorization", &auth_header)]).await?;
+        let first = ws.next().await;
+        let Some(Ok(tokio_tungstenite::tungstenite::Message::Text(snapshot))) = first else {
+            anyhow::bail!("expected snapshot frame, got {first:?}");
+        };
+        let snapshot_text = snapshot.to_string();
+        assert!(
+            snapshot_text.contains(&light),
+            "snapshot should include hall light: {snapshot_text}"
+        );
+        for secret_id in &hidden {
+            assert!(
+                !snapshot_text.contains(secret_id),
+                "ws snapshot leaked `{secret_id}`: {snapshot_text}"
+            );
+        }
+
+        let (status, why, _) = ask(
+            &app,
+            "DELETE",
+            &format!("/api/areas/{hall}"),
+            None,
+            Some(&owner),
+            true,
+        )
+        .await?;
+        assert_eq!(status, StatusCode::NO_CONTENT, "{why}");
+
+        // The token's open WS closes promptly.
+        let closed = tokio::time::timeout(Duration::from_secs(2), async {
+            while let Some(frame) = ws.next().await {
+                if matches!(
+                    frame,
+                    Ok(tokio_tungstenite::tungstenite::Message::Close(_)) | Err(_)
+                ) {
+                    break;
+                }
+            }
+        })
+        .await;
+        assert!(
+            closed.is_ok(),
+            "deleting the room must close the token's socket"
+        );
+
+        // The token now has `areas: []` (not whole-home) and sees nothing even if Hall is remade.
+        let (status, listed, _) =
+            ask(&app, "GET", "/api/tokens", None, Some(&owner), false).await?;
+        assert_eq!(status, StatusCode::OK);
+        let hall_listed = listed
+            .as_array()
+            .and_then(|arr| arr.iter().find(|t| t["id"] == "hall_tablet"))
+            .ok_or_else(|| anyhow::anyhow!("hall_tablet missing: {listed}"))?;
+        assert_eq!(hall_listed["areas"], serde_json::json!([]));
+
+        let (status, _, _) = ask(
+            &app,
+            "POST",
+            "/api/areas",
+            Some(serde_json::json!({ "name": "Hall" })),
+            Some(&owner),
+            true,
+        )
+        .await?;
+        assert_eq!(status, StatusCode::CREATED);
+        let (status, after_home) = bearer(&app, "GET", "/api/home", None, &hall_secret).await?;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(after_home["areas"], serde_json::json!([]));
         Ok(())
     }
 }

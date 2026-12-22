@@ -3,7 +3,9 @@
 //! An owner makes one, copies the secret once, and can take it back. A token never changes
 //! how the home is set up. One that names an extension is only for that extension to connect.
 
-use irori_types::{ApiScope, ExtensionId, Name, TokenId};
+use std::collections::BTreeSet;
+
+use irori_types::{ApiScope, Area, AreaId, ExtensionId, Name, Role, TokenId};
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 
@@ -77,6 +79,14 @@ fn may_do(token: &TokenRow) -> Vec<String> {
         .collect()
 }
 
+/// Which rooms a program token has, in words. Extension tokens don't have rooms.
+fn token_rooms(token: &TokenRow, known: &[Area]) -> Option<String> {
+    token
+        .extension
+        .is_none()
+        .then(|| crate::users::rooms_words(Role::User, token.areas.as_deref(), known))
+}
+
 /// Every token, as last fetched. Kept above the row so its folded state can say how it stands.
 #[derive(Debug, Clone, Copy)]
 pub struct Programs(pub RwSignal<Vec<TokenRow>>);
@@ -85,11 +95,14 @@ pub struct Programs(pub RwSignal<Vec<TokenRow>>);
 pub fn Section() -> impl IntoView {
     let Programs(programs) = expect_context::<Programs>();
     let crate::Session(session) = expect_context::<crate::Session>();
+    let live = expect_context::<crate::Live>();
+    let known = Signal::derive(move || live.home.with(|home| home.areas.clone()));
     let owner = move || session.with(|session| session.as_ref().is_none_or(|s| s.owner));
     let trouble = RwSignal::new(None::<String>);
     let name = RwSignal::new(String::new());
     let extension = RwSignal::new(String::new());
     let picked = RwSignal::new(Vec::<ApiScope>::new());
+    let rooms = RwSignal::new(None::<BTreeSet<AreaId>>);
     // The token just made: its name, and the secret that is shown this once.
     let made = RwSignal::new(None::<(String, String)>);
     let copied = RwSignal::new(None::<bool>);
@@ -128,7 +141,11 @@ pub fn Section() -> impl IntoView {
                 trouble.set(Some("Pick at least one thing it may do.".to_owned()));
                 return;
             }
-            serde_json::json!({ "name": name_of.as_str(), "scopes": scopes })
+            let mut body = serde_json::json!({ "name": name_of.as_str(), "scopes": scopes });
+            if let Some(areas) = rooms.get_untracked() {
+                body["areas"] = serde_json::json!(areas.into_iter().collect::<Vec<_>>());
+            }
+            body
         };
         trouble.set(None);
         busy.set(true);
@@ -140,6 +157,7 @@ pub fn Section() -> impl IntoView {
                     name.set(String::new());
                     extension.set(String::new());
                     picked.set(Vec::new());
+                    rooms.set(None);
                     for_extension.set(false);
                     adding.set(false);
                     if let Ok(tokens) = api::fetch_tokens().await {
@@ -200,6 +218,10 @@ pub fn Section() -> impl IntoView {
                     let label = token.name.clone();
                     let about = may_do(&token);
                     let connects = token.extension.is_some();
+                    let rooms_here = {
+                        let token = token.clone();
+                        move || known.with(|known| token_rooms(&token, known))
+                    };
                     view! {
                         // One after another, so a list arriving reads as a list.
                         <li class="token" style=format!("--place: {place}")>
@@ -213,6 +235,9 @@ pub fn Section() -> impl IntoView {
                                         <span class="scope-chip">{words}</span>
                                     }).collect_view()}
                                 </span>
+                                {move || rooms_here().map(|words| view! {
+                                    <span class="muted small">{words}</span>
+                                })}
                             </span>
                             // Asked where the button was, not in a box the browser draws: a
                             // revoke can't be undone, and the question belongs beside the
@@ -382,11 +407,21 @@ pub fn Section() -> impl IntoView {
                                         }
                                     }).collect_view()}
                                 </div>
+                                <div class="settings-field token-kind-body">
+                                    <span>"The rooms it has"</span>
+                                    {crate::users::rooms_picker_for(
+                                        rooms,
+                                        known,
+                                        "The rooms it has",
+                                        "No rooms: it sees nothing.",
+                                    )}
+                                </div>
                             }.into_any()
                         }}
                         <div class="settings-form-actions">
                             <button type="button" on:click=move |_| {
                                 trouble.set(None);
+                                rooms.set(None);
                                 adding.set(false);
                             }>
                                 "Cancel"
@@ -413,8 +448,38 @@ mod tests {
             name: name.to_owned(),
             scopes: vec![ApiScope::StatesRead],
             extension: None,
+            areas: None,
             created: 0,
         }
+    }
+
+    #[test]
+    fn a_token_says_which_rooms_it_has() {
+        let hall = Area {
+            id: AreaId::try_from("hall").expect("valid"),
+            name: Name::try_from("Hall").expect("valid"),
+            floor_id: None,
+        };
+        let known = [hall.clone()];
+        assert_eq!(
+            token_rooms(&token("tablet"), &known).as_deref(),
+            Some("the whole home")
+        );
+        let limited = TokenRow {
+            areas: Some(vec![hall.id]),
+            ..token("hall_tablet")
+        };
+        assert_eq!(token_rooms(&limited, &known).as_deref(), Some("Hall"));
+        let empty = TokenRow {
+            areas: Some(Vec::new()),
+            ..token("empty")
+        };
+        assert_eq!(token_rooms(&empty, &known).as_deref(), Some("no rooms"));
+        let ext = TokenRow {
+            extension: Some(ExtensionId::try_from("weather").expect("valid")),
+            ..token("weather")
+        };
+        assert_eq!(token_rooms(&ext, &known), None);
     }
 
     #[test]

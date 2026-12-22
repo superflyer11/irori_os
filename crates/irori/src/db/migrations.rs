@@ -31,11 +31,28 @@ pub struct Migration {
 }
 
 /// Every version `irori.db` has had, in order.
-pub const MIGRATIONS: &[Migration] = &[Migration {
-    version: 1,
-    what: "the tables as they were before the file had a version",
-    apply: |tx| tx.execute_batch(V1),
-}];
+pub const MIGRATIONS: &[Migration] = &[
+    Migration {
+        version: 1,
+        what: "the tables as they were before the file had a version",
+        apply: |tx| tx.execute_batch(V1),
+    },
+    Migration {
+        version: 2,
+        what: "access tokens may be limited to some rooms",
+        apply: |tx| {
+            let has_areas: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM pragma_table_info('tokens') WHERE name = 'areas')",
+                [],
+                |row| row.get(0),
+            )?;
+            if !has_areas {
+                tx.execute_batch("ALTER TABLE tokens ADD COLUMN areas TEXT;")?;
+            }
+            Ok(())
+        },
+    },
+];
 
 /// The version this build writes, and the newest it opens.
 pub const LATEST: u32 = MIGRATIONS[MIGRATIONS.len() - 1].version;

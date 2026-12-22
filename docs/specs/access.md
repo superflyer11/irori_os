@@ -334,15 +334,26 @@ extension may call `get_reach` or ask the core to write a remark in the log (`no
 
 ## 5. Tokens
 
-Unchanged: a token carries scopes and is not a copy of its owner (`api.md` §1). It is whole-home
-within its scopes. A token cannot read the activity log. Rooms on a token are a follow-up.
-When an owner is made a regular user, their tokens are revoked (they may no longer make them).
-A token is also looked at against its person each time it is used: it is heard only while that
-person is an owner, so a hand edit of `users.toml`, or a restore that brings the tokens back,
-leaves a person who is no longer an owner with none.
+A token carries scopes and is not a copy of its owner (`api.md` §1). An owner may also limit a
+program token to some rooms (`areas`, an optional list of area ids, absent for the whole home):
+- A token without `areas` is whole-home within its scopes, as before.
+- A token with `areas` sees and controls only what is in those rooms, on every surface (the home,
+  entities, devices, states, areas, floors, the floor plan, history, camera pictures and live video,
+  talking through a camera, commands, and `/api/ws`), and sees no extensions, helpers or extension
+  pages, the same way a person with rooms does (§1, §2). An empty list (`areas = []`) sees nothing.
+- A thing outside the token's rooms answers **404**, and a refused command is recorded in the
+  activity log with `outcome: denied`, the same way a person's refusal is (§3.1).
+- Removing a room takes it off every token's list first and closes its open sockets, leaving an
+  empty list rather than the whole home when that was its last room (§1).
+- Extension tokens connect an extension (`/api/extension`) and cannot be given `areas`.
+- A token cannot read the activity log.
+- When an owner is made a regular user, their tokens are revoked (they may no longer make them).
+  A token is also looked at against its person each time it is used: it is heard only while that
+  person is an owner, so a hand edit of `users.toml`, or a restore that brings the tokens back,
+  leaves a person who is no longer an owner with none.
 
 ## 6. Not here
 
-A view-only role; a tier between owner and user; guests that expire; rooms on tokens; presence- or
+A view-only role; a tier between owner and user; guests that expire; presence- or
 time-based access; per-person dashboards (when dashboards arrive, X12, they take their entities from
 §1.2); local-only people; two-step sign-in; any check on a call a running flow makes.

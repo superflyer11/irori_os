@@ -95,11 +95,14 @@ once. Irori keeps the SHA-256 of it, the same way it keeps a session, and cannot
 again.
 
 ```json
-{ "name": "Kitchen tablet", "scopes": ["states:read", "services:call"] }
+{ "name": "Kitchen tablet", "scopes": ["states:read", "services:call"], "areas": ["kitchen"] }
 ```
 
 `name` is what the person types. The id is a slug of it (`kitchen_tablet`). Two tokens
-cannot share an id.
+cannot share an id. `areas` is optional: left out, the token has the whole home within its
+scopes; given as a list of area ids, it sees and controls only what is in those rooms
+(`docs/specs/access.md` §5). An empty list (`[]`) sees nothing. Extension tokens cannot set
+`areas`.
 
 A token belongs to the person who created it. It works while that person still has a
 password, or while the home has no passwords yet. Removing the person, or setting the home
@@ -406,6 +409,6 @@ There is no log message on this socket.
 
 | Topic | Where |
 |---|---|
-| Per-area permissions, an audit log | `docs/specs/access.md` (C28). Rooms on tokens are not built |
+| Per-area permissions, an audit log | `docs/specs/access.md` (C28), for people and access tokens |
 | Signing extension packages | C26 |
 | CORS, refresh tokens, a command channel on the websocket | Left out on purpose (§1) |

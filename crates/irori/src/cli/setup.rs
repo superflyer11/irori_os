@@ -103,17 +103,22 @@ pub async fn token(remote: &Remote, cmd: TokenCmd) -> Result<(), String> {
                 .map_err(err)?;
             output::show(link.json, &tokens, || {
                 for token in &tokens {
-                    let may = if let Some(extension) = &token.extension {
-                        format!("extension {extension}")
+                    if let Some(extension) = &token.extension {
+                        println!("{}\t{}\textension {extension}", token.id, token.name);
                     } else {
-                        token
+                        let may = token
                             .scopes
                             .iter()
                             .map(|scope| scope_name(*scope))
                             .collect::<Vec<_>>()
-                            .join(", ")
-                    };
-                    println!("{}\t{}\t{may}", token.id, token.name);
+                            .join(", ");
+                        println!(
+                            "{}\t{}\t{may}\t{}",
+                            token.id,
+                            token.name,
+                            rooms_cell(token.areas.as_deref())
+                        );
+                    }
                 }
             })
         }
@@ -121,6 +126,8 @@ pub async fn token(remote: &Remote, cmd: TokenCmd) -> Result<(), String> {
             name,
             scopes,
             extension,
+            areas,
+            no_rooms,
         } => {
             if extension.is_some() && !scopes.is_empty() {
                 return Err("an extension token has no scopes".to_owned());
@@ -138,6 +145,10 @@ pub async fn token(remote: &Remote, cmd: TokenCmd) -> Result<(), String> {
             if let Some(extension) = &extension {
                 body["extension"] = json!(extension);
                 body["scopes"] = json!([]);
+            } else if no_rooms {
+                body["areas"] = json!([]);
+            } else if !areas.is_empty() {
+                body["areas"] = json!(areas);
             }
             let created = link
                 .client
@@ -302,9 +313,13 @@ pub async fn users(remote: &Remote, cmd: UsersCmd) -> Result<(), String> {
 
 /// A person's rooms, as one cell of the list: the whole home, none, or the ids.
 fn rooms_of(user: &irori_types::User) -> String {
-    match &user.areas {
+    rooms_cell(user.areas.as_deref())
+}
+
+fn rooms_cell(areas: Option<&[irori_types::AreaId]>) -> String {
+    match areas {
         None => "whole home".to_owned(),
-        Some(rooms) if rooms.is_empty() => "no rooms".to_owned(),
+        Some([]) => "no rooms".to_owned(),
         Some(rooms) => rooms
             .iter()
             .map(ToString::to_string)
