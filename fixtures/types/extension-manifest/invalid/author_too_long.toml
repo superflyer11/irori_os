@@ -1,0 +1,6 @@
+[extension]
+id = "bad_author"
+name = "Bad Author"
+version = "0.1.0"
+irori = ">=0.1.0"
+author = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"

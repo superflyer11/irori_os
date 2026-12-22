@@ -119,6 +119,9 @@ More, valid and invalid, in `fixtures/types/extension-manifest/`.
 | `version` | version, see below | yes | |
 | `irori` | requirement, see below | yes | Which versions of Irori it works with |
 | `description` | 1–500 chars, one line | no | |
+| `author` | 1–100 chars, one line | no | Who wrote or maintains the extension, shown as given (not verified remotely). Shown on the Extensions page and before installing by address; left out, the UI shows "not given" |
+| `license` | SPDX expression (1–128 chars) | no | An [SPDX license expression](https://spdx.github.io/spdx-spec/v2.3/SPDX-license-expressions/), e.g. `Apache-2.0` or `MIT OR Apache-2.0`, shown as given (not verified remotely). Left out, the UI shows "not given" |
+| `source` | `http://` or `https://` URL (1–500 chars) | no | Address of the extension's repository, shown as given (not verified remotely). Left out, the UI shows "not given" |
 | `config_schema` | package path | no | JSON Schema (draft 2020-12) for its settings. External extensions only: a built-in extension's schema is generated from its Rust config type. The settings form also reads a few keywords of its own: `writeOnly` (a secret: kept in `secrets.toml`, never sent back; the page is told only that one is saved), `format: "serial-port"` (offer the ports plugged in), `format: "hex"` (checked as hex before saving, spaces taken out), `x-irori-warn: {"starts_with": "<text>", "except_starts_with": ["<text>", …], "text": "<warning>"}` (a warning beside a text field while its value starts with that text, ignoring case, unless it starts with one of the optional exceptions, such as an `http://` address on this machine), `x-irori-secret-for: "<setting>"` on a secret (the secret belongs to that ordinary setting, such as a token to an address: saving a different value for the setting removes the stored secret unless the same save gives a new one, and the form says it needs entering again; a first value for the setting, the same value, and any other setting leave it alone), and `x-irori-group: "<name>"` (drawn with the other fields naming the same section, folded on the settings page; a form that asks for those fields, such as adding a device, opens it while nothing in it is saved) |
 | `icon` | package path | no | A square SVG shown beside the extension and its devices. Always displayed as an image (`<img>`, served with a no-script content policy), never inlined into a page. A built-in extension embeds the same file (`Protocol::ICON`), and the two must agree. Irori's binary also carries each official extension's icon, so the Extensions page shows it before Install; a running extension's own icon is served first |
 | `entity_format` | integer ≥ 1 | no | The entity format it reads through the API (registry, states, history, events, its page's bridge). Default 1, the first. Irori sends it entities and states in that format, leaving out kinds and fields added since: see below |
@@ -337,8 +340,9 @@ Same layers as [entities.md](entities.md) §7:
 1. **JSON Schema** (`schemas/extension-manifest.schema.json`): shapes, patterns, enums, unknown
    fields, at most one protocol, no repeated list items.
 2. **Rust types** (`irori-types`): everything above, plus what JSON Schema can't express: the
-   `irori` upper bound must be above the lower (`*.schema-allows.toml` in the fixtures).
-   `description` is one line: no control characters and no Unicode line or paragraph separators.
+   `irori` upper bound must be above the lower, and `license` must parse as a well-formed SPDX
+   expression (`*.schema-allows.toml` in the fixtures). `description` and `author` are one line:
+   no control characters and no Unicode line or paragraph separators.
 3. **When loading** (the core's extension host): the `irori` requirement matches this version;
    built-in extensions have no `run`, external ones do; `config_schema` exists and is a valid
    schema; the id isn't taken by another extension.
@@ -355,7 +359,7 @@ Warnings for ignored contribution kinds come from layer 2 (`ExtensionManifest::w
 | Dashboard and card fields | The phases that build them (§6) |
 | Automation and app fields, engine wire operations | [automations.md](automations.md) |
 | Namespaced ids (`author.switchbot`) | ROADMAP open question 12, before the registry opens |
-| Icons, homepage, author, license | Later, when the Extensions page needs them |
+| Homepage | Later, if extensions need a link separate from `source` |
 
 ## 11. Changes from the roadmap draft
 

@@ -11,7 +11,7 @@ use std::fmt;
 use schemars::{JsonSchema, Schema, SchemaGenerator, json_schema};
 use serde::{Deserialize, Serialize};
 
-use crate::id::{err, string_newtype};
+use crate::id::{LINE_SEPARATORS, check_text, err, string_newtype, text_pattern};
 use crate::release_version::is_release_version;
 use crate::{Description, EntityKind, ExtensionId, IdError, InvariantError, Name, ProtocolId};
 
@@ -148,6 +148,17 @@ pub struct ExtensionInfo {
     pub irori: CoreRequirement,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<Description>,
+    /// Who wrote or maintains the extension, as given by the author (not verified remotely).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub author: Option<Author>,
+    /// License as an SPDX expression, e.g. `Apache-2.0` or `MIT OR Apache-2.0`, as given by the
+    /// author (not verified remotely).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub license: Option<SpdxExpression>,
+    /// Address of the extension's repository (`http://` or `https://`), as given by the author
+    /// (not verified remotely).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<SourceUrl>,
     /// JSON Schema for the extension's settings, relative to the package root. External
     /// extensions only: a built-in extension's schema comes from its Rust config type.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1126,6 +1137,351 @@ impl JsonSchema for NetworkHost {
     }
 }
 
+// --- Extension metadata (author, license, source) -------------------------------------------
+
+/// Who wrote or maintains an extension: 1–100 characters on one line, no leading or trailing
+/// whitespace, no control characters. Shown as given, not verified remotely.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub struct Author(String);
+
+string_newtype!(Author, check_author);
+
+fn check_author(value: &str) -> Result<(), IdError> {
+    check_text("author", value, 100, "must be at most 100 characters")?;
+    if value.contains(['\u{2028}', '\u{2029}']) {
+        return Err(err(
+            "author",
+            value,
+            "must be a single line (no line or paragraph separators)",
+        ));
+    }
+    Ok(())
+}
+
+impl JsonSchema for Author {
+    fn schema_name() -> Cow<'static, str> {
+        "Author".into()
+    }
+
+    fn json_schema(_: &mut SchemaGenerator) -> Schema {
+        json_schema!({
+            "type": "string",
+            "description": "Who wrote or maintains the extension. 1-100 characters on one line, no leading or trailing whitespace.",
+            "pattern": text_pattern(LINE_SEPARATORS),
+            "minLength": 1,
+            "maxLength": 100,
+        })
+    }
+}
+
+/// Maximum length of an SPDX license expression in an extension manifest.
+const LICENSE_MAX_LEN: usize = 128;
+
+/// An extension's license as an [SPDX license expression](https://spdx.github.io/spdx-spec/v2.3/SPDX-license-expressions/),
+/// e.g. `Apache-2.0`, `MIT OR Apache-2.0`, or `GPL-2.0-only WITH Classpath-exception-2.0`.
+/// At most 128 characters. Shown as given, not verified remotely.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub struct SpdxExpression(String);
+
+string_newtype!(SpdxExpression, check_spdx_expression);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SpdxTok<'a> {
+    LParen,
+    RParen,
+    And,
+    Or,
+    With,
+    Word(&'a str),
+}
+
+fn check_spdx_expression(value: &str) -> Result<(), IdError> {
+    const WHAT: &str = "license";
+    if value.is_empty() {
+        return Err(err(WHAT, value, "must not be empty"));
+    }
+    if value.len() > LICENSE_MAX_LEN {
+        return Err(err(WHAT, value, "must be at most 128 characters"));
+    }
+    if value.starts_with(' ') || value.ends_with(' ') {
+        return Err(err(WHAT, value, "must not start or end with whitespace"));
+    }
+    let bytes = value.as_bytes();
+    let mut tokens = Vec::new();
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b' ' => i += 1,
+            b'(' => {
+                tokens.push(SpdxTok::LParen);
+                i += 1;
+            }
+            b')' => {
+                tokens.push(SpdxTok::RParen);
+                i += 1;
+            }
+            b if is_spdx_word_byte(b) => {
+                let start = i;
+                while i < bytes.len() && is_spdx_word_byte(bytes[i]) {
+                    i += 1;
+                }
+                let word = &value[start..i];
+                let tok = match word {
+                    "AND" => SpdxTok::And,
+                    "OR" => SpdxTok::Or,
+                    "WITH" => SpdxTok::With,
+                    _ => SpdxTok::Word(word),
+                };
+                if matches!(tok, SpdxTok::And | SpdxTok::Or | SpdxTok::With) {
+                    let space_before = start > 0 && bytes[start - 1] == b' ';
+                    let space_after = i < bytes.len() && bytes[i] == b' ';
+                    if !space_before || !space_after {
+                        return Err(err(
+                            WHAT,
+                            value,
+                            "must be a valid SPDX expression (spaces are required around AND, OR, WITH)",
+                        ));
+                    }
+                }
+                tokens.push(tok);
+            }
+            _ => {
+                return Err(err(
+                    WHAT,
+                    value,
+                    "must be a valid SPDX expression (e.g. `Apache-2.0` or `MIT OR Apache-2.0`)",
+                ));
+            }
+        }
+    }
+    let mut pos = 0;
+    parse_spdx_or(&tokens, &mut pos, value)?;
+    if pos != tokens.len() {
+        return Err(err(
+            WHAT,
+            value,
+            "must be a valid SPDX expression (e.g. `Apache-2.0` or `MIT OR Apache-2.0`)",
+        ));
+    }
+    Ok(())
+}
+
+fn is_spdx_word_byte(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'+' | b':')
+}
+
+fn is_spdx_idstring(s: &str) -> bool {
+    !s.is_empty()
+        && s.as_bytes()[0].is_ascii_alphanumeric()
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.'))
+        && !matches!(s, "AND" | "OR" | "WITH")
+}
+
+fn is_spdx_license_ref(s: &str) -> bool {
+    let rest = if let Some(after_doc) = s.strip_prefix("DocumentRef-") {
+        let Some((doc_id, after_colon)) = after_doc.split_once(':') else {
+            return false;
+        };
+        if !is_spdx_idstring(doc_id) {
+            return false;
+        }
+        after_colon
+    } else {
+        s
+    };
+    rest.strip_prefix("LicenseRef-")
+        .is_some_and(is_spdx_idstring)
+}
+
+fn is_spdx_simple(s: &str) -> bool {
+    if is_spdx_license_ref(s) {
+        return true;
+    }
+    let id = s.strip_suffix('+').unwrap_or(s);
+    is_spdx_idstring(id) && !id.starts_with("LicenseRef-") && !id.starts_with("DocumentRef-")
+}
+
+fn parse_spdx_or(tokens: &[SpdxTok<'_>], pos: &mut usize, raw: &str) -> Result<(), IdError> {
+    parse_spdx_and(tokens, pos, raw)?;
+    while tokens.get(*pos) == Some(&SpdxTok::Or) {
+        *pos += 1;
+        parse_spdx_and(tokens, pos, raw)?;
+    }
+    Ok(())
+}
+
+fn parse_spdx_and(tokens: &[SpdxTok<'_>], pos: &mut usize, raw: &str) -> Result<(), IdError> {
+    parse_spdx_atom(tokens, pos, raw)?;
+    while tokens.get(*pos) == Some(&SpdxTok::And) {
+        *pos += 1;
+        parse_spdx_atom(tokens, pos, raw)?;
+    }
+    Ok(())
+}
+
+fn parse_spdx_atom(tokens: &[SpdxTok<'_>], pos: &mut usize, raw: &str) -> Result<(), IdError> {
+    const WHAT: &str = "license";
+    const MSG: &str = "must be a valid SPDX expression (e.g. `Apache-2.0` or `MIT OR Apache-2.0`)";
+    match tokens.get(*pos).copied() {
+        Some(SpdxTok::LParen) => {
+            *pos += 1;
+            parse_spdx_or(tokens, pos, raw)?;
+            if tokens.get(*pos) != Some(&SpdxTok::RParen) {
+                return Err(err(WHAT, raw, "unclosed `(` in SPDX expression"));
+            }
+            *pos += 1;
+            Ok(())
+        }
+        Some(SpdxTok::Word(word)) if is_spdx_simple(word) => {
+            *pos += 1;
+            if tokens.get(*pos) == Some(&SpdxTok::With) {
+                *pos += 1;
+                match tokens.get(*pos).copied() {
+                    Some(SpdxTok::Word(exc))
+                        if is_spdx_idstring(exc)
+                            && !exc.starts_with("LicenseRef-")
+                            && !exc.starts_with("DocumentRef-") =>
+                    {
+                        *pos += 1;
+                    }
+                    _ => {
+                        return Err(err(
+                            WHAT,
+                            raw,
+                            "expected an SPDX license exception id after `WITH`",
+                        ));
+                    }
+                }
+            }
+            Ok(())
+        }
+        _ => Err(err(WHAT, raw, MSG)),
+    }
+}
+
+impl JsonSchema for SpdxExpression {
+    fn schema_name() -> Cow<'static, str> {
+        "SpdxExpression".into()
+    }
+
+    fn json_schema(_: &mut SchemaGenerator) -> Schema {
+        json_schema!({
+            "type": "string",
+            "description": "An SPDX license expression, e.g. `Apache-2.0` or `MIT OR Apache-2.0`. At most 128 characters.",
+            "pattern": "^[A-Za-z0-9(]([A-Za-z0-9.+:() -]*[A-Za-z0-9+)])?$",
+            "minLength": 1,
+            "maxLength": LICENSE_MAX_LEN,
+        })
+    }
+}
+
+/// Maximum length of an extension's repository URL.
+const SOURCE_URL_MAX_LEN: usize = 500;
+
+/// An extension's repository address (`http://` or `https://`). At most 500 characters.
+/// Shown as given, not verified remotely.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub struct SourceUrl(String);
+
+string_newtype!(SourceUrl, check_source_url);
+
+fn check_source_url(value: &str) -> Result<(), IdError> {
+    const WHAT: &str = "source URL";
+    if value.is_empty() {
+        return Err(err(WHAT, value, "must not be empty"));
+    }
+    if value.len() > SOURCE_URL_MAX_LEN {
+        return Err(err(WHAT, value, "must be at most 500 characters"));
+    }
+    let Some(after_scheme) = value
+        .strip_prefix("https://")
+        .or_else(|| value.strip_prefix("http://"))
+    else {
+        return Err(err(WHAT, value, "must start with `http://` or `https://`"));
+    };
+    let split = after_scheme
+        .find(['/', '?', '#'])
+        .unwrap_or(after_scheme.len());
+    let (authority, rest) = after_scheme.split_at(split);
+    if !is_valid_url_authority(authority) {
+        return Err(err(
+            WHAT,
+            value,
+            "must include a valid host after `http://` or `https://`",
+        ));
+    }
+    if !rest.bytes().all(|b| (0x21..=0x7E).contains(&b)) {
+        return Err(err(
+            WHAT,
+            value,
+            "must not contain whitespace or control characters",
+        ));
+    }
+    Ok(())
+}
+
+fn is_valid_url_authority(authority: &str) -> bool {
+    if authority.is_empty() {
+        return false;
+    }
+    let (host, port) = if let Some(rest) = authority.strip_prefix('[') {
+        let Some((ipv6, after)) = rest.split_once(']') else {
+            return false;
+        };
+        if ipv6.is_empty() || !ipv6.bytes().all(|b| b.is_ascii_hexdigit() || b == b':') {
+            return false;
+        }
+        let port = match after {
+            "" => None,
+            p => match p.strip_prefix(':') {
+                Some(port) => Some(port),
+                None => return false,
+            },
+        };
+        return port.is_none_or(is_valid_url_port);
+    } else {
+        match authority.split_once(':') {
+            Some((host, port)) => (host, Some(port)),
+            None => (authority, None),
+        }
+    };
+    if !port.is_none_or(is_valid_url_port) {
+        return false;
+    }
+    !host.is_empty()
+        && host.split('.').all(|label| {
+            !label.is_empty()
+                && label
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+                && !label.starts_with('-')
+                && !label.ends_with('-')
+        })
+}
+
+fn is_valid_url_port(port: &str) -> bool {
+    (1..=5).contains(&port.len()) && port.bytes().all(|b| b.is_ascii_digit())
+}
+
+impl JsonSchema for SourceUrl {
+    fn schema_name() -> Cow<'static, str> {
+        "SourceUrl".into()
+    }
+
+    fn json_schema(_: &mut SchemaGenerator) -> Schema {
+        json_schema!({
+            "type": "string",
+            "description": "Address of the extension's repository (`http://` or `https://`). At most 500 characters.",
+            "pattern": "^https?://([A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?(\\.[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?)*|\\[[0-9A-Fa-f:]+\\])(:[0-9]{1,5})?([/?#][!-~]*)?$",
+            "maxLength": SOURCE_URL_MAX_LEN,
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1483,5 +1839,112 @@ mod tests {
             }
             .full_access()
         );
+    }
+
+    #[test]
+    fn authors() {
+        let max = "a".repeat(100);
+        let too_long = "a".repeat(101);
+        agree::<Author>(&[
+            ("Irori", true),
+            ("Ada Lovelace <ada@example.com>", true),
+            ("Jörg · Home", true),
+            (&max, true),
+            (&too_long, false),
+            ("", false),
+            (" Irori", false),
+            ("Irori ", false),
+            ("Line 1\nLine 2", false),
+            ("Line 1\u{2028}Line 2", false),
+            ("Line 1\u{2029}Line 2", false),
+        ]);
+    }
+
+    #[test]
+    fn spdx_expressions() {
+        let max = "a".repeat(LICENSE_MAX_LEN);
+        let too_long = "a".repeat(LICENSE_MAX_LEN + 1);
+        // Cases where Rust and the JSON Schema agree.
+        agree::<SpdxExpression>(&[
+            ("Apache-2.0", true),
+            ("MIT", true),
+            ("MIT OR Apache-2.0", true),
+            ("GPL-3.0-or-later", true),
+            ("GPL-2.0+ WITH Classpath-exception-2.0", true),
+            ("(MIT OR Apache-2.0) AND BSD-3-Clause", true),
+            ("LicenseRef-Proprietary", true),
+            ("DocumentRef-spdx-tool-1.2:LicenseRef-MIT-Style-2", true),
+            (&max, true),
+            (&too_long, false),
+            ("", false),
+            (" Apache-2.0", false),
+            ("Apache-2.0 ", false),
+            ("MIT/Apache-2.0", false),
+            ("MIT, Apache-2.0", false),
+            ("Apache_2.0", false),
+            ("MIT\nOR Apache-2.0", false),
+        ]);
+        // Grammar rules that only Rust's SPDX parser enforces.
+        for bad in [
+            "Apache 2.0",
+            "MIT or Apache-2.0",
+            "MIT AND",
+            "OR MIT",
+            "(MIT OR Apache-2.0",
+            "MIT OR Apache-2.0)",
+            "()",
+            "MIT WITH",
+            "MIT WITH (Classpath-exception-2.0)",
+            "(MIT OR Apache-2.0) WITH LLVM-exception",
+            "MIT++",
+            "LicenseRef-Foo+",
+            "DocumentRef-only",
+            "DocumentRef-:LicenseRef-x",
+            "LicenseRef-",
+            "(MIT)AND(Apache-2.0)",
+            "AND",
+            "OR",
+            "WITH",
+        ] {
+            assert!(
+                SpdxExpression::try_from(bad).is_err(),
+                "rust accepted bad SPDX {bad:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn source_urls() {
+        let base = "https://example.com/";
+        let max = format!("{base}{}", "a".repeat(SOURCE_URL_MAX_LEN - base.len()));
+        let too_long = format!("{max}a");
+        agree::<SourceUrl>(&[
+            ("https://github.com/nicosandller/irori_os", true),
+            (
+                "https://github.com/nicosandller/irori_os/tree/main/extensions/demo",
+                true,
+            ),
+            ("http://localhost:8080/repo", true),
+            ("http://127.0.0.1:8080/ext", true),
+            ("http://[::1]:8080/ext", true),
+            ("https://example.com", true),
+            ("https://example.com/", true),
+            ("https://example.com/repo?ref=main#readme", true),
+            (&max, true),
+            (&too_long, false),
+            ("", false),
+            ("github.com/nicosandller/irori_os", false),
+            ("ftp://example.com/repo", false),
+            ("javascript:alert(1)", false),
+            ("file:///etc/passwd", false),
+            ("HTTPS://example.com/repo", false),
+            ("https://", false),
+            ("https:///path", false),
+            ("https://example.com/with space", false),
+            ("https://user:pass@example.com/repo", false),
+            ("https://-bad.example.com", false),
+            ("https://example..com", false),
+            ("https://example.com:123456", false),
+        ]);
     }
 }

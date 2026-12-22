@@ -1,0 +1,17 @@
+[extension]
+id = "weather_station"
+name = "Weather Station"
+version = "1.0.0"
+irori = ">=0.1.0, <0.2.0"
+description = "Reads a local weather station over HTTP."
+author = "Ada Lovelace"
+license = "MIT OR Apache-2.0"
+source = "https://github.com/example/irori-weather-station"
+
+[[contributes.protocol]]
+iot_class = "local_polling"
+entity_kinds = ["sensor"]
+run = { command = "bin/weather_station" }
+
+[permissions]
+lan = true

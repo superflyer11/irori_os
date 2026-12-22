@@ -559,6 +559,15 @@
     .ext-more-button { align-self: flex-start; }
     .ext-more { display: grid; gap: .7rem; }
     .ext-more p { margin: 0; }
+    .ext-byline { margin: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .ext-meta { display: grid; grid-template-columns: auto 1fr; gap: .3rem .85rem; margin: 0;
+                font-size: .85rem; }
+    .ext-meta dt { color: var(--muted); }
+    .ext-meta dd { margin: 0; overflow-wrap: anywhere; }
+    .ext-meta a { color: var(--ember); text-decoration: none; }
+    .ext-meta a:hover { text-decoration: underline; }
+    .ext-url-form { display: grid; gap: .7rem; }
+    .ext-url-form p { margin: 0; }
     .ext-category { position: absolute; top: .8rem; right: .85rem; color: var(--muted);
                      font: .62rem var(--mono); letter-spacing: .08em; text-transform: uppercase;
                      background: var(--sunk); padding: .15rem .55rem; border-radius: 1rem; }

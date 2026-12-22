@@ -5,6 +5,9 @@ version = "0.1.1"
 # 1.6.0 is the first core that plays live video and asks for a username with a password.
 irori = ">=1.6.0"
 description = "IP cameras on your network, over ONVIF and RTSP, with extras for Reolink."
+author = "Irori"
+license = "Apache-2.0"
+source = "https://github.com/nicosandller/irori_os"
 config_schema = "config.schema.json"
 icon = "icon.svg"
 

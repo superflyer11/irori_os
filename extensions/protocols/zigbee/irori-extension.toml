@@ -6,6 +6,9 @@ irori = ">=1.5.0"
 # 1.4.0 has the `update` kind: firmware a device can be told to install. 1.5.0 is the first
 # core that takes a device's serial number, which Zigbee2MQTT's discovery can carry.
 description = "Zigbee devices through a USB dongle. Includes its own Zigbee2MQTT and MQTT broker, so the MQTT extension is not required."
+author = "Irori"
+license = "Apache-2.0"
+source = "https://github.com/nicosandller/irori_os"
 icon = "icon.svg"
 config_schema = "config.schema.json"
 

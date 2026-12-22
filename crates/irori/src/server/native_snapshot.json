@@ -441,6 +441,7 @@
             "place": "network"
           }
         ],
+        "author": "Irori",
         "available_actions": [
           "scan_network"
         ],
@@ -482,8 +483,10 @@
         ],
         "has_icon": true,
         "iot_class": "local_push",
+        "license": "Apache-2.0",
         "name": "Demo",
         "rejected_reports": 0,
+        "source": "https://github.com/nicosandller/irori_os",
         "starts": 1,
         "state": "running",
         "version": "0.9.1"

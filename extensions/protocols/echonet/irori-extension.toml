@@ -6,6 +6,9 @@ version = "0.1.0"
 # to `auto`, `manual_heating` or `manual_no_heating`, none of which an older core accepts.
 irori = ">=1.9.0"
 description = "ECHONET Lite home energy equipment on the local network, discovered without an account: electric water heaters with their settings, distribution board meters and solar power meters."
+author = "Irori"
+license = "Apache-2.0"
+source = "https://github.com/nicosandller/irori_os"
 icon = "icon.svg"
 config_schema = "config.schema.json"
 

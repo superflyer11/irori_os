@@ -9,6 +9,9 @@ irori = ">=1.9.0"
 # a device's `connections`, and the first with images, notify targets, remotes, weather, calendars
 # and to-do lists; an older one would drop this extension's link at its first message.
 description = "Use Irori with an existing Home Assistant installation: its devices, rooms and floors, while Home Assistant continues to control them. By default Irori can control devices through Home Assistant; turn this off in the settings for read-only access. Turning on a flow imported from Home Assistant turns off its automation there, after confirmation. Use an https:// address if possible: over http://, the administrator access token is sent unencrypted on the local network."
+author = "Irori"
+license = "Apache-2.0"
+source = "https://github.com/nicosandller/irori_os"
 config_schema = "config.schema.json"
 icon = "icon.svg"
 

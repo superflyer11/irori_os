@@ -185,6 +185,13 @@
         "sidebar"
       ]
     },
+    "Author": {
+      "description": "Who wrote or maintains the extension. 1-100 characters on one line, no leading or trailing whitespace.",
+      "type": "string",
+      "maxLength": 100,
+      "minLength": 1,
+      "pattern": "^[^\\u0020\\u00A0\\u1680\\u2000-\\u200A\\u2028\\u2029\\u202F\\u205F\\u3000\\uFEFF\\u0000-\\u001F\\u007F-\\u009F\\u2028\\u2029]([^\\u0000-\\u001F\\u007F-\\u009F\\u2028\\u2029]*[^\\u0020\\u00A0\\u1680\\u2000-\\u200A\\u2028\\u2029\\u202F\\u205F\\u3000\\uFEFF\\u0000-\\u001F\\u007F-\\u009F\\u2028\\u2029])?$"
+    },
     "AutomationContribution": {
       "description": "A `[[contributes.automation]]` entry: the extension is an automation engine. It watches the\nhome and calls services through the engine operations (`docs/specs/automations.md` §B2).",
       "type": "object",
@@ -463,6 +470,17 @@
       "description": "The `[extension]` table.",
       "type": "object",
       "properties": {
+        "author": {
+          "description": "Who wrote or maintains the extension, as given by the author (not verified remotely).",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Author"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "config_schema": {
           "description": "JSON Schema for the extension's settings, relative to the package root. External\nextensions only: a built-in extension's schema comes from its Rust config type.",
           "anyOf": [
@@ -513,8 +531,30 @@
           "description": "Which versions of Irori it works with, e.g. `>=0.1.0, <0.2.0`.",
           "$ref": "#/$defs/CoreRequirement"
         },
+        "license": {
+          "description": "License as an SPDX expression, e.g. `Apache-2.0` or `MIT OR Apache-2.0`, as given by the\nauthor (not verified remotely).",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SpdxExpression"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "name": {
           "$ref": "#/$defs/Name"
+        },
+        "source": {
+          "description": "Address of the extension's repository (`http://` or `https://`), as given by the author\n(not verified remotely).",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SourceUrl"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "version": {
           "$ref": "#/$defs/Version"
@@ -795,6 +835,19 @@
       "type": "string",
       "maxLength": 255,
       "pattern": "^/dev(/[A-Za-z0-9_][A-Za-z0-9._-]*)+$"
+    },
+    "SourceUrl": {
+      "description": "Address of the extension's repository (`http://` or `https://`). At most 500 characters.",
+      "type": "string",
+      "maxLength": 500,
+      "pattern": "^https?://([A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?(\\.[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?)*|\\[[0-9A-Fa-f:]+\\])(:[0-9]{1,5})?([/?#][!-~]*)?$"
+    },
+    "SpdxExpression": {
+      "description": "An SPDX license expression, e.g. `Apache-2.0` or `MIT OR Apache-2.0`. At most 128 characters.",
+      "type": "string",
+      "maxLength": 128,
+      "minLength": 1,
+      "pattern": "^[A-Za-z0-9(]([A-Za-z0-9.+:() -]*[A-Za-z0-9+)])?$"
     },
     "Version": {
       "description": "Semantic version MAJOR.MINOR.PATCH with an optional -pre-release, e.g. 1.4.0 or 0.3.0-beta.1. No build metadata. At most 64 characters.",

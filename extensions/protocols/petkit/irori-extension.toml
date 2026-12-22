@@ -5,6 +5,9 @@ version = "0.2.0"
 irori = ">=1.6.0"
 # 1.6.0 is the first core whose network map has a vendor's cloud on it.
 description = "PetKit feeders and litter boxes via the PetKit cloud: food, litter and waste bin levels, feeding, and litter box cleaning."
+author = "Irori"
+license = "Apache-2.0"
+source = "https://github.com/nicosandller/irori_os"
 config_schema = "config.schema.json"
 icon = "icon.svg"
 

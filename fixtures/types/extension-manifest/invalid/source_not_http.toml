@@ -1,0 +1,6 @@
+[extension]
+id = "bad_source"
+name = "Bad Source"
+version = "0.1.0"
+irori = ">=0.1.0"
+source = "ftp://example.com/repo"

@@ -392,8 +392,9 @@ fn check_name(value: &str) -> Result<(), IdError> {
     check_text("name", value, 100, "must be at most 100 characters")
 }
 
-/// Shared by [`Name`] and [`Description`]: 1-`max` characters, trimmed, no control characters.
-fn check_text(
+/// Shared by [`Name`], [`Description`], and [`crate::Author`]: 1-`max` characters, trimmed,
+/// no control characters.
+pub(crate) fn check_text(
     what: &'static str,
     value: &str,
     max: usize,
@@ -416,7 +417,7 @@ fn check_text(
 
 /// The JSON Schema pattern for [`check_text`] (the length limit is a separate `maxLength`).
 /// `forbidden` adds characters that may not appear anywhere, as a regex class body.
-fn text_pattern(forbidden: &str) -> String {
+pub(crate) fn text_pattern(forbidden: &str) -> String {
     format!(
         "^[^{ws}{ctrl}]([^{ctrl}]*[^{ws}{ctrl}])?$",
         ws = NAME_SPACE_CLASS,
@@ -449,7 +450,7 @@ pub struct Description(String);
 string_newtype!(Description, check_description);
 
 /// Unicode line and paragraph separators aren't control characters, but they break a line.
-const LINE_SEPARATORS: &str = "\\u2028\\u2029";
+pub(crate) const LINE_SEPARATORS: &str = "\\u2028\\u2029";
 
 fn check_description(value: &str) -> Result<(), IdError> {
     check_text("description", value, 500, "must be at most 500 characters")?;

@@ -891,6 +891,9 @@ async fn supervise(
         crate::ExtensionInfo {
             name: manifest.extension.name.clone(),
             description: manifest.extension.description.clone(),
+            author: manifest.extension.author.clone(),
+            license: manifest.extension.license.clone(),
+            source: manifest.extension.source.clone(),
             version: manifest.extension.version.clone(),
             entity_kinds: kinds.clone(),
             iot_class: Some(contribution.iot_class),
@@ -1425,6 +1428,9 @@ async fn supervise_package(
             crate::ExtensionInfo {
                 name: manifest.extension.name.clone(),
                 description: manifest.extension.description.clone(),
+                author: manifest.extension.author.clone(),
+                license: manifest.extension.license.clone(),
+                source: manifest.extension.source.clone(),
                 version: manifest.extension.version.clone(),
                 entity_kinds: Vec::new(),
                 iot_class: None,
@@ -1503,6 +1509,9 @@ async fn supervise_package(
         crate::ExtensionInfo {
             name: manifest.extension.name.clone(),
             description: manifest.extension.description.clone(),
+            author: manifest.extension.author.clone(),
+            license: manifest.extension.license.clone(),
+            source: manifest.extension.source.clone(),
             version: manifest.extension.version.clone(),
             entity_kinds: kinds.clone(),
             iot_class: contribution.map(|contribution| contribution.iot_class),

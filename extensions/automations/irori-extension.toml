@@ -8,6 +8,9 @@ irori = ">=1.9.0"
 # drop this extension's link at it. 1.5.0 has people with rooms (`users = true` below, `get_reach`, who is asking). 1.4.0 has the
 # `update` kind, and entity format 17 with it.
 description = "Build automations as flows on a canvas, follow their runs, and see why a flow did not run."
+author = "Irori"
+license = "Apache-2.0"
+source = "https://github.com/nicosandller/irori_os"
 icon = "icon.svg"
 # Format 29 lets a water heater name modes of its own (an ECHONET Lite heater's `auto`,
 # `manual_heating`, `manual_no_heating`); the engine reads its mode as text, as before.

@@ -5,6 +5,9 @@ version = "0.7.3"
 irori = ">=1.4.0"
 # 1.4.0 has the `update` kind: firmware a device can be told to install.
 description = "Devices from an existing MQTT broker, through Home Assistant MQTT Discovery: Tasmota, Zigbee2MQTT, ESPHome."
+author = "Irori"
+license = "Apache-2.0"
+source = "https://github.com/nicosandller/irori_os"
 icon = "icon.svg"
 config_schema = "config.schema.json"
 

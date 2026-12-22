@@ -6,6 +6,9 @@ irori = ">=1.5.0"
 # 1.5.0 is the first core that draws a protocol's network map.
 # 1.4.0 has the `update` kind: firmware a device can be told to install.
 description = "Devices running ESPHome firmware, over ESPHome's native API."
+author = "Irori"
+license = "Apache-2.0"
+source = "https://github.com/nicosandller/irori_os"
 icon = "icon.svg"
 
 [[contributes.protocol]]

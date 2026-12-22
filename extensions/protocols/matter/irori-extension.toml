@@ -7,6 +7,9 @@ irori = ">=1.5.0"
 # and Wi-Fi for a new device) and can say how long they take to answer, and the first whose
 # devices have a serial number, and the first that draws a protocol's network map.
 description = "Matter devices on the local network, through the Open Home Foundation Matter Server it installs and runs: lights, plugs, locks, blinds, thermostats, fans and sensors, and their firmware."
+author = "Irori"
+license = "Apache-2.0"
+source = "https://github.com/nicosandller/irori_os"
 config_schema = "config.schema.json"
 icon = "icon.svg"
 

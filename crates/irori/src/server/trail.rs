@@ -124,6 +124,7 @@ pub const ACTIONS: &[(&str, &str, Log)] = &[
     ("POST", "/api/extensions/{id}/actions/{action_id}", Later("extension_action_started")),
     ("DELETE", "/api/extensions/{id}/actions/{action_id}", Later("extension_action_stopped")),
     ("POST", "/api/extensions/{id}/install", Later("extension_installed")),
+    ("POST", "/api/extensions/preview", Quiet),
     ("POST", "/api/extensions/install", Later("extension_installed")),
     ("DELETE", "/api/extensions/{id}", Later("extension_removed")),
     ("POST", "/api/helpers/{table}", Later("helper_added")),

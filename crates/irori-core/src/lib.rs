@@ -198,6 +198,12 @@ pub struct ExtensionInfo {
     pub name: Name,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub description: Option<Description>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub author: Option<irori_types::Author>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub license: Option<irori_types::SpdxExpression>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source: Option<irori_types::SourceUrl>,
     pub version: Version,
     /// Which kinds of entity its protocol can provide, from the manifest. Empty for an
     /// extension that contributes no protocol.

@@ -4,6 +4,9 @@ name = "Helpers"
 version = "0.4.0"
 irori = ">=0.0.0"
 description = "Values Irori keeps itself rather than a device reporting them, for flows to use and people to set: toggles, numbers, counters, choices, texts, buttons, dates and times, timers, schedules, and values worked out from other entities."
+author = "Irori"
+license = "Apache-2.0"
+source = "https://github.com/nicosandller/irori_os"
 icon = "icon.svg"
 
 # Nothing leaves this machine: the values live in Irori's own database. Built in, not an

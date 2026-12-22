@@ -120,6 +120,12 @@ pub struct CatalogEntry {
     pub name: String,
     pub category: String,
     pub description: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub author: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub license: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
     pub version: String,
     pub official: bool,
     #[serde(default)]

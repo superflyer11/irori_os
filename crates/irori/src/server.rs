@@ -271,6 +271,7 @@ pub fn router(state: AppState) -> Router {
         )
         .route("/api/catalog", get(catalog))
         .route("/api/extensions/{id}/install", post(install_official))
+        .route("/api/extensions/preview", post(preview_url))
         .route("/api/extensions/install", post(install_url))
         .route("/api/extensions/{id}", axum::routing::delete(uninstall))
         .route("/api/helpers", get(list_helpers))
@@ -2778,85 +2779,154 @@ async fn catalog(State(state): State<AppState>) -> Json<Vec<CatalogEntry>> {
         configured.insert(id.clone(), state.0.config.extension_settings(id).await);
     }
     let secrets = state.0.config.secrets_set().await;
-    Json(
-        crate::packages::official()
-            .into_iter()
-            .map(|item| {
-                let overview = running.get(&item.id);
-                // Whether `extension_icon` has bytes to serve: the running extension's own, or
-                // the one this binary carries for every official extension, installed or not.
-                let icon = state.0.core.has_extension_icon(&item.id)
-                    || crate::packages::official_icon(&item.id).is_some();
-                let busy = work.get(&item.id).map(|work| work.as_str());
-                // Secrets never come back out (§3.4). They live in `secrets.toml` and so aren't
-                // in this file at all, but a hand-written one could still name a `writeOnly`
-                // field, and it would be this response that leaked it.
-                let settings = configured.get(&item.id).map(|file| {
-                    let schema = overview
-                        .and_then(|o| o.info.as_ref())
-                        .and_then(|info| info.config_schema.as_ref());
-                    file.iter()
-                        .filter(|(key, _)| match schema {
-                            // A key the schema doesn't mention is not one this can vouch for, so
-                            // it stays here rather than going out.
-                            Some(schema) => schema
-                                .get("properties")
-                                .and_then(|properties| properties.get(key.as_str()))
-                                .is_some_and(|field| !is_write_only(field, schema)),
-                            None => false,
-                        })
-                        .map(|(key, value)| (key.clone(), value.clone()))
-                        .collect()
-                });
-                let secrets_set = overview
-                    .and_then(|o| o.info.as_ref())
-                    .and_then(|info| info.config_schema.as_ref())
-                    .map(|schema| {
-                        saved_secrets(secrets.get(&item.id).map_or(&[][..], Vec::as_slice), schema)
-                    })
-                    .unwrap_or_default();
-                CatalogEntry {
-                    id: item.id,
-                    name: item.name.to_string(),
-                    category: item.category,
-                    description: item.description,
-                    version: item.version.to_string(),
-                    official: true,
-                    full_access: item.full_access,
-                    network: item.network,
-                    installed: overview.is_some(),
-                    busy,
-                    installed_version: overview
-                        .and_then(|o| o.info.as_ref())
-                        .map(|info| info.version.to_string()),
-                    icon,
-                    state: overview.map(|o| match &o.status {
-                        irori_core::ExtensionStatus::Disabled => "disabled",
-                        irori_core::ExtensionStatus::Starting => "starting",
-                        irori_core::ExtensionStatus::Running => "running",
-                        irori_core::ExtensionStatus::Degraded { .. } => "degraded",
-                        irori_core::ExtensionStatus::Failed { .. } => "failed",
-                        irori_core::ExtensionStatus::NeedsSetup { .. } => "needs_setup",
-                        irori_core::ExtensionStatus::Waiting { .. } => "waiting",
-                    }),
-                    reason: overview.and_then(|o| match &o.status {
-                        irori_core::ExtensionStatus::Degraded { reason }
-                        | irori_core::ExtensionStatus::Failed { reason, .. }
-                        | irori_core::ExtensionStatus::Waiting { reason } => Some(reason.clone()),
-                        irori_core::ExtensionStatus::NeedsSetup { missing } => {
-                            Some(needs_setup_reason(missing))
-                        }
-                        _ => None,
-                    }),
-                    config_schema: overview
-                        .and_then(|o| o.info.as_ref())
-                        .and_then(|info| info.config_schema.clone()),
-                    settings,
-                    secrets_set,
-                }
-            })
-            .collect(),
-    )
+    let official_items = crate::packages::official();
+    let official_ids: std::collections::BTreeSet<ExtensionId> =
+        official_items.iter().map(|item| item.id.clone()).collect();
+    let visible_settings = |id: &ExtensionId, overview: Option<&irori_core::ExtensionOverview>| {
+        configured.get(id).map(|file| {
+            let schema = overview
+                .and_then(|o| o.info.as_ref())
+                .and_then(|info| info.config_schema.as_ref());
+            file.iter()
+                .filter(|(key, _)| match schema {
+                    // A key the schema doesn't mention is not one this can vouch for, so
+                    // it stays here rather than going out.
+                    Some(schema) => schema
+                        .get("properties")
+                        .and_then(|properties| properties.get(key.as_str()))
+                        .is_some_and(|field| !is_write_only(field, schema)),
+                    None => false,
+                })
+                .map(|(key, value)| (key.clone(), value.clone()))
+                .collect()
+        })
+    };
+    let visible_secrets = |id: &ExtensionId, overview: Option<&irori_core::ExtensionOverview>| {
+        overview
+            .and_then(|o| o.info.as_ref())
+            .and_then(|info| info.config_schema.as_ref())
+            .map(|schema| saved_secrets(secrets.get(id).map_or(&[][..], Vec::as_slice), schema))
+            .unwrap_or_default()
+    };
+    let status_name = |o: &irori_core::ExtensionOverview| match &o.status {
+        irori_core::ExtensionStatus::Disabled => "disabled",
+        irori_core::ExtensionStatus::Starting => "starting",
+        irori_core::ExtensionStatus::Running => "running",
+        irori_core::ExtensionStatus::Degraded { .. } => "degraded",
+        irori_core::ExtensionStatus::Failed { .. } => "failed",
+        irori_core::ExtensionStatus::NeedsSetup { .. } => "needs_setup",
+        irori_core::ExtensionStatus::Waiting { .. } => "waiting",
+    };
+    let status_reason = |o: &irori_core::ExtensionOverview| match &o.status {
+        irori_core::ExtensionStatus::Degraded { reason }
+        | irori_core::ExtensionStatus::Failed { reason, .. }
+        | irori_core::ExtensionStatus::Waiting { reason } => Some(reason.clone()),
+        irori_core::ExtensionStatus::NeedsSetup { missing } => Some(needs_setup_reason(missing)),
+        _ => None,
+    };
+    let mut entries: Vec<CatalogEntry> = official_items
+        .into_iter()
+        .map(|item| {
+            let overview = running.get(&item.id);
+            let info = overview.and_then(|o| o.info.as_ref());
+            // Whether `extension_icon` has bytes to serve: the running extension's own, or
+            // the one this binary carries for every official extension, installed or not.
+            let icon = state.0.core.has_extension_icon(&item.id)
+                || crate::packages::official_icon(&item.id).is_some();
+            let busy = work.get(&item.id).map(|work| work.as_str());
+            // Secrets never come back out (§3.4). They live in `secrets.toml` and so aren't
+            // in this file at all, but a hand-written one could still name a `writeOnly`
+            // field, and it would be this response that leaked it.
+            let settings = visible_settings(&item.id, overview);
+            let secrets_set = visible_secrets(&item.id, overview);
+            let author = info
+                .and_then(|i| i.author.as_ref())
+                .or(item.author.as_ref())
+                .map(ToString::to_string);
+            let license = info
+                .and_then(|i| i.license.as_ref())
+                .or(item.license.as_ref())
+                .map(ToString::to_string);
+            let source = info
+                .and_then(|i| i.source.as_ref())
+                .or(item.repository.as_ref())
+                .map(ToString::to_string);
+            CatalogEntry {
+                id: item.id,
+                name: item.name.to_string(),
+                category: item.category,
+                description: item.description,
+                author,
+                license,
+                source,
+                version: item.version.to_string(),
+                official: true,
+                full_access: item.full_access,
+                network: item.network,
+                installed: overview.is_some(),
+                busy,
+                installed_version: info.map(|info| info.version.to_string()),
+                icon,
+                state: overview.map(status_name),
+                reason: overview.and_then(status_reason),
+                config_schema: info.and_then(|info| info.config_schema.clone()),
+                settings,
+                secrets_set,
+            }
+        })
+        .collect();
+    // Third-party packages installed by address live under `$DATA/extensions/<id>/` and are not
+    // in `extensions/official.toml`. Built-in extensions (like `helpers`) have no package folder
+    // and stay out of the catalog.
+    let packages_dir = state.0.host.packages_dir();
+    for (id, overview) in &running {
+        if official_ids.contains(id) || !packages_dir.join(id.as_str()).is_dir() {
+            continue;
+        }
+        let info = overview.info.as_ref();
+        let category = if info.is_some_and(|i| i.engine) {
+            "automation"
+        } else {
+            "protocol"
+        };
+        let version = info
+            .map(|i| i.version.to_string())
+            .unwrap_or_else(|| "0.0.0".to_owned());
+        entries.push(CatalogEntry {
+            id: id.clone(),
+            name: info
+                .map(|i| i.name.to_string())
+                .unwrap_or_else(|| id.to_string()),
+            category: category.to_owned(),
+            description: info
+                .and_then(|i| i.description.as_ref())
+                .map(ToString::to_string)
+                .unwrap_or_default(),
+            author: info
+                .and_then(|i| i.author.as_ref())
+                .map(ToString::to_string),
+            license: info
+                .and_then(|i| i.license.as_ref())
+                .map(ToString::to_string),
+            source: info
+                .and_then(|i| i.source.as_ref())
+                .map(ToString::to_string),
+            version: version.clone(),
+            official: false,
+            full_access: false,
+            network: Vec::new(),
+            installed: true,
+            busy: work.get(id).map(|work| work.as_str()),
+            installed_version: Some(version),
+            icon: state.0.core.has_extension_icon(id),
+            state: Some(status_name(overview)),
+            reason: status_reason(overview),
+            config_schema: info.and_then(|i| i.config_schema.clone()),
+            settings: visible_settings(id, Some(overview)),
+            secrets_set: visible_secrets(id, Some(overview)),
+        });
+    }
+    Json(entries)
 }
 
 /// What a person needs to do about `needs_setup`, in the same `reason` slot every other state
@@ -2877,6 +2947,12 @@ struct CatalogEntry {
     name: String,
     category: String,
     description: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    author: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    license: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    source: Option<String>,
     version: String,
     official: bool,
     /// `host_shell`, or a `host_fs` path outside Irori's own folders. The page says "full
@@ -3060,6 +3136,91 @@ pub(crate) async fn place_official(
             e.to_string(),
         ))
     })
+}
+
+#[derive(Debug, Deserialize)]
+struct PreviewUrl {
+    url: String,
+}
+
+/// What a tarball's manifest says about an extension, shown to the owner before installing by
+/// address. Fields are as given by the author, not verified remotely.
+#[derive(Debug, Serialize)]
+struct ExtensionPreview {
+    id: ExtensionId,
+    name: String,
+    version: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    description: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    author: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    license: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    source: Option<String>,
+    full_access: bool,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    network: Vec<String>,
+}
+
+async fn preview_url(State(state): State<AppState>, Json(body): Json<PreviewUrl>) -> Response {
+    let url = body.url.trim();
+    if url.is_empty() {
+        return refused(StatusCode::BAD_REQUEST, "url is empty".into());
+    }
+    if !(url.starts_with("http://") || url.starts_with("https://")) {
+        return refused(
+            StatusCode::BAD_REQUEST,
+            "only http:// and https:// URLs are allowed".into(),
+        );
+    }
+    let host = state.0.host.clone();
+    let url = url.to_owned();
+    tokio::spawn(async move {
+        let dest = match host.new_stage() {
+            Ok(dest) => dest,
+            Err(why) => return refused(StatusCode::INTERNAL_SERVER_ERROR, why),
+        };
+        let result = async {
+            tokio::task::spawn_blocking({
+                let dest = dest.clone();
+                move || crate::packages::install_url(&url, &dest)
+            })
+            .await
+            .unwrap_or_else(|e| Err(e.to_string()))
+            .map_err(|why| refused(StatusCode::BAD_GATEWAY, why))?;
+            let path = dest.join("irori-extension.toml");
+            let text = std::fs::read_to_string(&path).map_err(|e| {
+                refused(StatusCode::BAD_REQUEST, format!("{}: {e}", path.display()))
+            })?;
+            let manifest = irori_protocol::parse_manifest(&text)
+                .map_err(|why| refused(StatusCode::BAD_REQUEST, why))?;
+            Ok::<ExtensionPreview, Response>(ExtensionPreview {
+                id: manifest.extension.id,
+                name: manifest.extension.name.to_string(),
+                version: manifest.extension.version.to_string(),
+                description: manifest.extension.description.map(|d| d.to_string()),
+                author: manifest.extension.author.map(|a| a.to_string()),
+                license: manifest.extension.license.map(|l| l.to_string()),
+                source: manifest.extension.source.map(|s| s.to_string()),
+                full_access: manifest.permissions.full_access(),
+                network: manifest
+                    .permissions
+                    .network
+                    .into_iter()
+                    .map(|h| h.to_string())
+                    .collect(),
+            })
+        }
+        .await;
+        let _ = std::fs::remove_dir_all(&dest);
+        match result {
+            Ok(preview) => Json(preview).into_response(),
+            Err(refusal) => refusal,
+        }
+    })
+    .await
+    .unwrap_or_else(|e| refused(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))
 }
 
 #[derive(Debug, Deserialize)]
@@ -5194,7 +5355,158 @@ mod tests {
             zigbee["full_access"], true,
             "zigbee downloads and runs other programs; the page has to be able to say so: {catalog}"
         );
+        // Official extensions expose their manifest's author, license and source before Install.
+        for entry in [demo, mqtt, zigbee] {
+            assert_eq!(entry["author"], "Irori", "{entry}");
+            assert_eq!(entry["license"], "Apache-2.0", "{entry}");
+            assert_eq!(
+                entry["source"], "https://github.com/nicosandller/irori_os",
+                "{entry}"
+            );
+        }
 
+        // Running extensions also expose them on `/api/extensions`.
+        let (status, _, ext_body) = get_from(core.clone(), "/api/extensions").await?;
+        assert_eq!(status, StatusCode::OK);
+        let extensions: serde_json::Value = serde_json::from_slice(&ext_body)?;
+        assert_eq!(extensions["demo"]["author"], "Irori", "{extensions}");
+        assert_eq!(extensions["demo"]["license"], "Apache-2.0", "{extensions}");
+        assert_eq!(
+            extensions["demo"]["source"], "https://github.com/nicosandller/irori_os",
+            "{extensions}"
+        );
+
+        host.shutdown().await;
+        Ok(())
+    }
+
+    /// Previewing an extension by address fetches and parses its manifest without installing it,
+    /// returning author, license and source when present and omitting them when absent, and
+    /// refusing non-http(s) URLs.
+    #[tokio::test]
+    async fn previewing_an_extension_url_returns_its_manifest_metadata_without_installing()
+    -> anyhow::Result<()> {
+        let server = Server::new(core())?;
+        let data = tempfile::tempdir()?;
+        let packages = data.path().join("extensions");
+        let host = irori_core::ExtensionHost::start_with_packages(
+            &server.core,
+            Vec::new(),
+            irori_core::Timing::default(),
+            packages.clone(),
+        )
+        .map_err(anyhow::Error::msg)?;
+        let app = server.app_with(host.clone())?;
+
+        // Build two tarballs: one with full metadata + full_access, one with none of the three.
+        let make_tarball = |manifest: &str| -> anyhow::Result<Vec<u8>> {
+            let dir = tempfile::tempdir()?;
+            std::fs::write(dir.path().join("irori-extension.toml"), manifest)?;
+            let out = dir.path().join("pkg.tar.gz");
+            let status = std::process::Command::new("tar")
+                .args(["-czf"])
+                .arg(&out)
+                .args(["-C"])
+                .arg(dir.path())
+                .arg("irori-extension.toml")
+                .status()?;
+            assert!(status.success());
+            Ok(std::fs::read(&out)?)
+        };
+        let with_meta = make_tarball(
+            "[extension]\n\
+             id = \"weather_ext\"\n\
+             name = \"Weather\"\n\
+             version = \"1.2.3\"\n\
+             irori = \">=0.1.0\"\n\
+             description = \"Local weather.\"\n\
+             author = \"Ada Lovelace\"\n\
+             license = \"MIT OR Apache-2.0\"\n\
+             source = \"https://example.com/ada/weather\"\n\
+             [permissions]\n\
+             host_shell = true\n\
+             network = [\"api.weather.example\"]\n",
+        )?;
+        let without_meta = make_tarball(
+            "[extension]\n\
+             id = \"bare_ext\"\n\
+             name = \"Bare\"\n\
+             version = \"0.1.0\"\n\
+             irori = \">=0.1.0\"\n",
+        )?;
+
+        let files = axum::Router::new()
+            .route(
+                "/with-meta.tar.gz",
+                axum::routing::get({
+                    let bytes = with_meta.clone();
+                    move || async move { bytes }
+                }),
+            )
+            .route(
+                "/without-meta.tar.gz",
+                axum::routing::get({
+                    let bytes = without_meta.clone();
+                    move || async move { bytes }
+                }),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let port = listener.local_addr()?.port();
+        let file_server = tokio::spawn(async move {
+            let _ = axum::serve(listener, files).await;
+        });
+
+        let preview = |url: &str| {
+            let app = app.clone();
+            let body = serde_json::json!({ "url": url }).to_string();
+            async move {
+                let req = Request::builder()
+                    .method("POST")
+                    .uri("/api/extensions/preview")
+                    .header("content-type", "application/json")
+                    .body(Body::from(body))?;
+                let res = app.oneshot(req).await?;
+                let status = res.status();
+                let bytes = res.into_body().collect().await?.to_bytes();
+                let json: serde_json::Value = serde_json::from_slice(&bytes)?;
+                anyhow::Ok((status, json))
+            }
+        };
+
+        // Non-http(s) URL is refused.
+        let (status, body) = preview("file:///etc/passwd").await?;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+
+        // Full metadata + permissions returned without installing.
+        let (status, body) = preview(&format!("http://127.0.0.1:{port}/with-meta.tar.gz")).await?;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["id"], "weather_ext");
+        assert_eq!(body["name"], "Weather");
+        assert_eq!(body["version"], "1.2.3");
+        assert_eq!(body["author"], "Ada Lovelace");
+        assert_eq!(body["license"], "MIT OR Apache-2.0");
+        assert_eq!(body["source"], "https://example.com/ada/weather");
+        assert_eq!(body["full_access"], true);
+        assert_eq!(body["network"], serde_json::json!(["api.weather.example"]));
+
+        // Missing optional metadata fields are omitted (UI shows "not given").
+        let (status, body) =
+            preview(&format!("http://127.0.0.1:{port}/without-meta.tar.gz")).await?;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["id"], "bare_ext");
+        assert!(body.get("author").is_none(), "{body}");
+        assert!(body.get("license").is_none(), "{body}");
+        assert!(body.get("source").is_none(), "{body}");
+        assert_eq!(body["full_access"], false);
+
+        // Neither package was installed, and no staging directory was left behind.
+        assert!(!packages.join("weather_ext").exists());
+        assert!(!packages.join("bare_ext").exists());
+        if packages.exists() {
+            assert_eq!(std::fs::read_dir(&packages)?.count(), 0);
+        }
+
+        file_server.abort();
         host.shutdown().await;
         Ok(())
     }
@@ -14525,6 +14837,7 @@ mod tests {
         ("DELETE", "/api/extensions/{id}/actions/{action_id}", Run),
         ("GET", "/api/catalog", Whole),
         ("POST", "/api/extensions/{id}/install", Run),
+        ("POST", "/api/extensions/preview", Run),
         ("POST", "/api/extensions/install", Run),
         ("DELETE", "/api/extensions/{id}", Run),
         ("GET", "/api/helpers", Run),

@@ -45,6 +45,13 @@ pub fn Extensions() -> impl IntoView {
     // An extension with full access to the machine doesn't install on the first click. This is
     // the one waiting for that approval.
     let confirm_install = RwSignal::new(None::<String>);
+    // Installing an extension by address: first ask for the URL and preview its manifest, then
+    // show author, license, source and permissions for confirmation before installing.
+    let install_url_open = RwSignal::new(false);
+    let install_url_input = RwSignal::new(String::new());
+    let install_url_loading = RwSignal::new(false);
+    let install_url_error = RwSignal::new(None::<String>);
+    let install_url_preview = RwSignal::new(None::<(String, api::ExtensionPreview)>);
     let updating = Updating(RwSignal::new(None::<String>));
     provide_context(updating);
     // Which extension's whole story is open: a card says what fits, and this is the rest.
@@ -166,6 +173,18 @@ pub fn Extensions() -> impl IntoView {
     view! {
         <div class="page-head">
             <h1>"Extensions"</h1>
+            <button
+                type="button"
+                class="add"
+                on:click=move |_| {
+                    install_url_input.set(String::new());
+                    install_url_error.set(None);
+                    install_url_preview.set(None);
+                    install_url_open.set(true);
+                }
+            >
+                "Install by address"
+            </button>
         </div>
         <p class="lede">
             "Device support and automations are provided by extensions. Official extensions are "
@@ -314,6 +333,7 @@ pub fn Extensions() -> impl IntoView {
                             {entry.state.clone().map(|state| format!(" · {}", state.replace('_', " ")))}
                         </p>
                         <p>{entry.description.clone()}</p>
+                        {metadata_rows(entry.author.clone(), entry.license.clone(), entry.source.clone())}
                         {entry.full_access.then(|| view! {
                             <p class="ext-access">
                                 "Full access to this machine: it can download and run other "
@@ -428,6 +448,7 @@ pub fn Extensions() -> impl IntoView {
                         ". It can download and run other programs, the same as a terminal. "
                         {format!("{verb} it only if that is what you want.")}
                     </p>
+                    {metadata_rows(entry.author.clone(), entry.license.clone(), entry.source.clone())}
                     <div class="ext-actions">
                         <button
                             type="button"
@@ -449,6 +470,182 @@ pub fn Extensions() -> impl IntoView {
                     </div>
                 </crate::modal::Modal>
             })
+        }}
+
+        // Install an extension by address: fetch its manifest first and show author, license,
+        // source (or "not given" when left out) and permissions for confirmation before installing.
+        {move || {
+            if !install_url_open.get() {
+                return None;
+            }
+            let close = move || {
+                if !install_url_loading.get_untracked() {
+                    install_url_open.set(false);
+                    install_url_error.set(None);
+                    install_url_preview.set(None);
+                }
+            };
+            match install_url_preview.get() {
+                None => Some(view! {
+                    <crate::modal::Modal title="Install by address".to_owned() on_close=close>
+                        <form
+                            class="ext-url-form"
+                            on:submit=move |ev| {
+                                ev.prevent_default();
+                                if install_url_loading.get_untracked() {
+                                    return;
+                                }
+                                let url = install_url_input.get_untracked().trim().to_owned();
+                                if url.is_empty() {
+                                    install_url_error.set(Some("Enter an http:// or https:// address.".into()));
+                                    return;
+                                }
+                                install_url_error.set(None);
+                                install_url_loading.set(true);
+                                spawn_local(async move {
+                                    match api::preview_extension_url(&url).await {
+                                        Ok(preview) => {
+                                            install_url_preview.set(Some((url, preview)));
+                                        }
+                                        Err(why) => install_url_error.set(Some(why)),
+                                    }
+                                    install_url_loading.set(false);
+                                });
+                            }
+                        >
+                            <p class="muted small">
+                                "Enter the http:// or https:// address of an extension archive (.tar.gz). "
+                                "Irori reads its manifest and asks you to confirm before installing it."
+                            </p>
+                            <input
+                                class="ext-search"
+                                type="url"
+                                placeholder="https://example.com/extension.tar.gz"
+                                aria-label="Extension archive address"
+                                disabled=move || install_url_loading.get()
+                                prop:value=install_url_input
+                                on:input:target=move |ev| install_url_input.set(ev.target().value())
+                            />
+                            {move || install_url_error.get().map(|why| view! {
+                                <p class="banner">{why}</p>
+                            })}
+                            <div class="ext-actions">
+                                <button
+                                    type="button"
+                                    class="danger"
+                                    disabled=move || install_url_loading.get()
+                                    on:click=move |_| close()
+                                >
+                                    "Cancel"
+                                </button>
+                                <button
+                                    type="submit"
+                                    class="add solid"
+                                    disabled=move || install_url_loading.get()
+                                >
+                                    {move || if install_url_loading.get() { "Checking…" } else { "Continue" }}
+                                </button>
+                            </div>
+                        </form>
+                    </crate::modal::Modal>
+                }.into_any()),
+                Some((url, preview)) => {
+                    let name = preview.name.clone();
+                    let id = preview.id.clone();
+                    let full_access = preview.full_access;
+                    let network = preview.network.clone();
+                    Some(view! {
+                        <crate::modal::Modal
+                            title=format!("Install {name}?")
+                            on_close=close
+                        >
+                            <div class="ext-more">
+                                <p class="muted small">
+                                    {format!("{} · {}", preview.id, preview.version)}
+                                </p>
+                                {preview.description.clone().map(|desc| view! { <p>{desc}</p> })}
+                                {metadata_rows(
+                                    preview.author.clone(),
+                                    preview.license.clone(),
+                                    preview.source.clone(),
+                                )}
+                                <p class="muted small">
+                                    "Author, license and source are as given by the extension and are not verified."
+                                </p>
+                                {(!network.is_empty()).then(|| view! {
+                                    <p class="muted small">
+                                        {format!("Uses the internet: connects to {}", network.join(", "))}
+                                    </p>
+                                })}
+                                {full_access.then(|| view! {
+                                    <p class="ext-access">
+                                        {name.clone()}
+                                        " has "
+                                        <strong>"full access to this machine"</strong>
+                                        ". It can download and run other programs, the same as a terminal. "
+                                        "Install it only if that is what you want."
+                                    </p>
+                                })}
+                                {move || install_url_error.get().map(|why| view! {
+                                    <p class="banner">{why}</p>
+                                })}
+                                <div class="ext-actions">
+                                    <button
+                                        type="button"
+                                        class="quiet-button"
+                                        disabled=move || install_url_loading.get()
+                                        on:click=move |_| {
+                                            install_url_error.set(None);
+                                            install_url_preview.set(None);
+                                        }
+                                    >
+                                        "Back"
+                                    </button>
+                                    <button
+                                        type="button"
+                                        class="danger"
+                                        disabled=move || install_url_loading.get()
+                                        on:click=move |_| close()
+                                    >
+                                        "Cancel"
+                                    </button>
+                                    <button
+                                        type="button"
+                                        class="add solid"
+                                        disabled=move || install_url_loading.get()
+                                        on:click=move |_| {
+                                            if install_url_loading.get_untracked() {
+                                                return;
+                                            }
+                                            let url = url.clone();
+                                            let id = id.clone();
+                                            install_url_error.set(None);
+                                            install_url_loading.set(true);
+                                            spawn_local(async move {
+                                                match api::install_extension_url(&url, full_access).await {
+                                                    Ok(()) => {
+                                                        install_url_open.set(false);
+                                                        install_url_preview.set(None);
+                                                        trouble.set(None);
+                                                        watch.refresh().await;
+                                                        settle(&id, watch.catalog).await;
+                                                    }
+                                                    Err(refused) => {
+                                                        install_url_error.set(Some(refused.error));
+                                                    }
+                                                }
+                                                install_url_loading.set(false);
+                                            });
+                                        }
+                                    >
+                                        {move || if install_url_loading.get() { "Installing…" } else { "Install" }}
+                                    </button>
+                                </div>
+                            </div>
+                        </crate::modal::Modal>
+                    }.into_any())
+                }
+            }
         }}
     }
 }
@@ -544,6 +741,9 @@ fn card(
                 })}
             </div>
             <p class="muted ext-description">{entry.description.clone()}</p>
+            <p class="muted small ext-byline">
+                {byline_text(entry.author.as_deref(), entry.license.as_deref())}
+            </p>
             <button
                 type="button"
                 class="quiet-button ext-more-button"
@@ -907,6 +1107,54 @@ fn outdated(entry: &CatalogEntry) -> bool {
         .is_some_and(|installed| *installed != entry.version)
 }
 
+/// Shown when a manifest omits `author`, `license`, or `source`.
+const NOT_GIVEN: &str = "not given";
+
+fn metadata_value(value: Option<&str>) -> &str {
+    value.filter(|s| !s.is_empty()).unwrap_or(NOT_GIVEN)
+}
+
+/// Compact author and license summary for an extension card.
+fn byline_text(author: Option<&str>, license: Option<&str>) -> String {
+    format!(
+        "By {} · {}",
+        metadata_value(author),
+        metadata_value(license)
+    )
+}
+
+/// Author, license and source rows for extension details and install confirmations.
+fn metadata_rows(
+    author: Option<String>,
+    license: Option<String>,
+    source: Option<String>,
+) -> impl IntoView {
+    let author_text = metadata_value(author.as_deref()).to_owned();
+    let license_text = metadata_value(license.as_deref()).to_owned();
+    let source_link = source.filter(|s| !s.is_empty());
+    view! {
+        <dl class="ext-meta">
+            <dt>"Author"</dt>
+            <dd>{author_text}</dd>
+            <dt>"License"</dt>
+            <dd>{license_text}</dd>
+            <dt>"Source"</dt>
+            <dd>
+                {match source_link {
+                    Some(url) => {
+                        let href = url.clone();
+                        view! {
+                            <a href=href target="_blank" rel="noopener noreferrer">{url}</a>
+                        }
+                        .into_any()
+                    }
+                    None => view! { <span>{NOT_GIVEN}</span> }.into_any(),
+                }}
+            </dd>
+        </dl>
+    }
+}
+
 /// The version to show for an extension: the one running, and the newer one when the catalog
 /// has moved on. An installed extension stays as it was until it's updated.
 fn version_words(entry: &CatalogEntry) -> String {
@@ -948,5 +1196,53 @@ mod tests {
         let newer = map(&[("zigbee", "12:05 ERROR no dongle")]);
         assert!(troubled("zigbee", None, &newer, &cleared));
         assert!(troubled("zigbee", Some("exited"), &errors, &cleared));
+    }
+
+    #[test]
+    fn missing_extension_metadata_shows_not_given() {
+        assert_eq!(metadata_value(Some("Irori")), "Irori");
+        assert_eq!(metadata_value(None), "not given");
+        assert_eq!(metadata_value(Some("")), "not given");
+        assert_eq!(
+            byline_text(Some("Irori"), Some("Apache-2.0")),
+            "By Irori · Apache-2.0"
+        );
+        assert_eq!(byline_text(None, Some("MIT")), "By not given · MIT");
+        assert_eq!(byline_text(Some("Ada"), None), "By Ada · not given");
+        assert_eq!(byline_text(None, None), "By not given · not given");
+    }
+
+    #[test]
+    fn preview_deserializes_with_and_without_metadata() {
+        let full: api::ExtensionPreview = serde_json::from_value(serde_json::json!({
+            "id": "weather",
+            "name": "Weather",
+            "version": "1.0.0",
+            "description": "Local weather",
+            "author": "Ada Lovelace",
+            "license": "MIT OR Apache-2.0",
+            "source": "https://example.com/ada/weather",
+            "full_access": true,
+            "network": ["api.weather.example"]
+        }))
+        .expect("parses full preview");
+        assert_eq!(full.author.as_deref(), Some("Ada Lovelace"));
+        assert_eq!(full.license.as_deref(), Some("MIT OR Apache-2.0"));
+        assert_eq!(
+            full.source.as_deref(),
+            Some("https://example.com/ada/weather")
+        );
+        assert!(full.full_access);
+
+        let minimal: api::ExtensionPreview = serde_json::from_value(serde_json::json!({
+            "id": "bare",
+            "name": "Bare",
+            "version": "0.1.0"
+        }))
+        .expect("parses minimal preview");
+        assert_eq!(metadata_value(minimal.author.as_deref()), "not given");
+        assert_eq!(metadata_value(minimal.license.as_deref()), "not given");
+        assert_eq!(metadata_value(minimal.source.as_deref()), "not given");
+        assert!(!minimal.full_access);
     }
 }

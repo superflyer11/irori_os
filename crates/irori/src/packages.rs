@@ -12,7 +12,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-use irori_types::{ExtensionId, Name, Version};
+use irori_types::{Author, ExtensionId, Name, SourceUrl, SpdxExpression, Version};
 use serde::{Deserialize, Serialize};
 
 const CATALOG: &str = include_str!("../../../extensions/official.toml");
@@ -25,6 +25,16 @@ pub struct Official {
     pub name: Name,
     pub category: String,
     pub description: String,
+    /// Who wrote or maintains it, as its manifest declares. Kept in step with the manifest by
+    /// `the_catalog_has_the_metadata_each_manifest_declares`.
+    #[serde(default)]
+    pub author: Option<Author>,
+    /// License as an SPDX expression, as its manifest declares.
+    #[serde(default)]
+    pub license: Option<SpdxExpression>,
+    /// Repository URL, as its manifest's `source` declares (`source` here is the checkout path).
+    #[serde(default)]
+    pub repository: Option<SourceUrl>,
     /// The extension's own version, not Irori's: the one its manifest declares, raised when its
     /// package changes. Install fetches the package this build of Irori shipped, so this is the
     /// version that arrives; an installed copy with another version is offered the update. Kept in step
@@ -628,6 +638,47 @@ mod tests {
         }
     }
 
+    /// Every official extension declares `author`, `license` and `source` in its manifest, and
+    /// `extensions/official.toml` repeats them so the Extensions page shows them before Install.
+    #[test]
+    fn the_catalog_has_the_metadata_each_manifest_declares() {
+        for (item, manifest) in manifests() {
+            assert!(
+                manifest.extension.author.is_some(),
+                "{}: {}/irori-extension.toml must declare `author`",
+                item.id,
+                item.source
+            );
+            assert!(
+                manifest.extension.license.is_some(),
+                "{}: {}/irori-extension.toml must declare `license`",
+                item.id,
+                item.source
+            );
+            assert!(
+                manifest.extension.source.is_some(),
+                "{}: {}/irori-extension.toml must declare `source`",
+                item.id,
+                item.source
+            );
+            assert_eq!(
+                item.author, manifest.extension.author,
+                "{}: author in extensions/official.toml must match {}/irori-extension.toml",
+                item.id, item.source
+            );
+            assert_eq!(
+                item.license, manifest.extension.license,
+                "{}: license in extensions/official.toml must match {}/irori-extension.toml",
+                item.id, item.source
+            );
+            assert_eq!(
+                item.repository, manifest.extension.source,
+                "{}: repository in extensions/official.toml must match `source` in {}/irori-extension.toml",
+                item.id, item.source
+            );
+        }
+    }
+
     /// The icon this binary shows for an extension that isn't installed is the one installing it
     /// brings, and every official extension has one: a card that changes picture on Install, or
     /// has none until then, is what this is here to stop.
@@ -826,6 +877,9 @@ mod tests {
             name: Name::try_from("Demo").expect("a valid name"),
             category: "demo".to_owned(),
             description: String::new(),
+            author: None,
+            license: None,
+            repository: None,
             version: Version::try_from("9.9.9").expect("a valid version"),
             source: "extensions/demo".to_owned(),
             crate_name: "irori-protocol-demo".to_owned(),

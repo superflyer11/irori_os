@@ -1133,6 +1133,12 @@ pub struct CatalogEntry {
     pub name: String,
     pub category: String,
     pub description: String,
+    #[serde(default)]
+    pub author: Option<String>,
+    #[serde(default)]
+    pub license: Option<String>,
+    #[serde(default)]
+    pub source: Option<String>,
     pub version: String,
     pub official: bool,
     /// The extension can do anything on the machine. The card says so, and Install asks
@@ -1347,6 +1353,56 @@ pub async fn install_extension(
         .json(&serde_json::json!({
             "approve_full_access": approve_full_access,
             "update": update,
+        }))
+        .map_err(|e| e.to_string())?
+        .send()
+        .await
+        .map_err(unreachable)?;
+    package_checked(response).await
+}
+
+/// What a third-party tarball's manifest says about an extension before it is installed.
+/// `author`, `license`, and `source` are as given by the author, not verified remotely.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct ExtensionPreview {
+    pub id: String,
+    pub name: String,
+    pub version: String,
+    #[serde(default)]
+    pub description: Option<String>,
+    #[serde(default)]
+    pub author: Option<String>,
+    #[serde(default)]
+    pub license: Option<String>,
+    #[serde(default)]
+    pub source: Option<String>,
+    #[serde(default)]
+    pub full_access: bool,
+    #[serde(default)]
+    pub network: Vec<String>,
+}
+
+/// Fetches a tarball at `url` and reads its manifest without installing it.
+pub async fn preview_extension_url(url: &str) -> Result<ExtensionPreview, String> {
+    let response = post("/api/extensions/preview")
+        .json(&serde_json::json!({ "url": url }))
+        .map_err(|e| e.to_string())?
+        .send()
+        .await
+        .map_err(unreachable)?;
+    read(response).await
+}
+
+/// Installs an extension from a tarball `url` after the owner has confirmed its metadata and
+/// permissions.
+pub async fn install_extension_url(
+    url: &str,
+    approve_full_access: bool,
+) -> Result<(), PackageRefused> {
+    let response = post("/api/extensions/install")
+        .json(&serde_json::json!({
+            "url": url,
+            "approve_full_access": approve_full_access,
         }))
         .map_err(|e| e.to_string())?
         .send()

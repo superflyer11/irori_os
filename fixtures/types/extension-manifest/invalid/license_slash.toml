@@ -1,0 +1,6 @@
+[extension]
+id = "bad_license"
+name = "Bad License"
+version = "0.1.0"
+irori = ">=0.1.0"
+license = "MIT/Apache-2.0"

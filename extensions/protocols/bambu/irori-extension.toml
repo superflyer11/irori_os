@@ -7,6 +7,9 @@ version = "0.1.1"
 # Home Assistant bridge asks for 1.7.0 for the same reason.
 irori = ">=1.7.0"
 description = "Bambu Lab printers on the local network: print state, progress, remaining time, layers, nozzle and bed temperatures, and the filament in each slot. Read-only for now."
+author = "Irori"
+license = "Apache-2.0"
+source = "https://github.com/nicosandller/irori_os"
 icon = "icon.svg"
 config_schema = "config.schema.json"
 
