@@ -5,10 +5,11 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use irori_protocol::host::{self, Reports};
-use irori_protocol::{Health, IncomingCall, ProtocolError, ServiceErrorCode};
+use irori_protocol::{Health, IncomingCall, ProtocolError, ServiceError, ServiceErrorCode};
 use irori_types::{
-    Availability, Context, ContextId, DeviceDescription, EntityDescription, Origin, SensorValue,
-    Service, ServiceCall, State, UniqueId,
+    AttributeKey, Attributes, Availability, Context, ContextId, DeviceDescription,
+    EntityDescription, LightTurnOn, NumberSetValue, Origin, SensorValue, Service, ServiceCall,
+    State, UniqueId,
 };
 use serde_json::json;
 use tokio::sync::{mpsc, watch};
@@ -49,6 +50,7 @@ struct Log {
     availability: Vec<Availability>,
     devices: Vec<DeviceDescription>,
     entities: Vec<EntityDescription>,
+    removed_entities: Vec<UniqueId>,
     stored: Vec<serde_json::Value>,
 }
 
@@ -92,7 +94,11 @@ async fn world(settings: Settings, remembered: Option<&str>) -> World {
                     log.stored.extend(value);
                     let _ = reply.send(Ok(()));
                 }
-                host::Op::RemoveEntity(_, reply) | host::Op::RemoveDevice(_, reply) => {
+                host::Op::RemoveEntity(unique_id, reply) => {
+                    log.removed_entities.push(unique_id);
+                    let _ = reply.send(Ok(()));
+                }
+                host::Op::RemoveDevice(_, reply) => {
                     let _ = reply.send(Ok(()));
                 }
                 host::Op::SetWaiting(_)
@@ -147,11 +153,23 @@ impl World {
 
     /// Collects reports until `id` has one, and returns every state reported on the way.
     async fn states(&self, id: &str) -> BTreeMap<String, Option<State>> {
+        self.reports_until(id)
+            .await
+            .into_iter()
+            .map(|(k, (state, _))| (k, state))
+            .collect()
+    }
+
+    /// Collects reports (state and attributes) until `id` has one.
+    async fn reports_until(&self, id: &str) -> BTreeMap<String, (Option<State>, Attributes)> {
         let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
         let mut seen = BTreeMap::new();
         loop {
             for report in self.reports.drain() {
-                seen.insert(report.unique_id.as_str().to_owned(), report.state);
+                seen.insert(
+                    report.unique_id.as_str().to_owned(),
+                    (report.state, report.attributes),
+                );
             }
             if seen.contains_key(&format!("{SERIAL}-{id}")) {
                 return seen;
@@ -161,6 +179,45 @@ impl World {
                 _ = tokio::time::sleep_until(deadline) => panic!("no report for {id}; got {seen:?}"),
             }
         }
+    }
+
+    /// Sends a service call for `{SERIAL}-{suffix}` and awaits the protocol's reply.
+    async fn call(&self, suffix: &str, service: Service) -> Result<(), ServiceError> {
+        let (incoming, answer) = irori_protocol::host::incoming_call(ServiceCall {
+            unique_id: UniqueId::try_from(format!("{SERIAL}-{suffix}")).expect("id"),
+            service,
+            context: Context {
+                id: ContextId::try_from("01K5B2Q9A1B2C3D4E5F6G7H8J9").expect("context"),
+                parent_id: None,
+                origin: Origin::System,
+            },
+        });
+        self.calls.send(incoming).await.expect("running");
+        tokio::time::timeout(Duration::from_secs(5), answer)
+            .await
+            .expect("in time")
+            .expect("sent")
+    }
+}
+
+fn binary(states: &BTreeMap<String, Option<State>>, id: &str) -> Option<bool> {
+    match states.get(&format!("{SERIAL}-{id}"))? {
+        Some(State::BinarySensor(sensor)) => Some(sensor.on),
+        _ => None,
+    }
+}
+
+fn light_on(states: &BTreeMap<String, Option<State>>, id: &str) -> Option<bool> {
+    match states.get(&format!("{SERIAL}-{id}"))? {
+        Some(State::Light(light)) => Some(light.on),
+        _ => None,
+    }
+}
+
+fn target_number(states: &BTreeMap<String, Option<State>>, id: &str) -> Option<f64> {
+    match states.get(&format!("{SERIAL}-{id}"))? {
+        Some(State::Number(number)) => Some(number.value),
+        _ => None,
     }
 }
 
@@ -214,7 +271,8 @@ async fn a_printer_is_described_and_a_partial_report_changes_only_what_it_names(
         let log = world.log.lock().expect("log");
         assert_eq!(log.devices.len(), 1);
         assert_eq!(log.devices[0].unique_id.as_str(), SERIAL);
-        assert_eq!(log.entities.len(), 10);
+        // 20 printer-level entities + 4 unit0 environment/drying + 3 unit0 slots.
+        assert_eq!(log.entities.len(), 27);
         assert_eq!(log.health, [Health::Running]);
         // The certificate it signed in with is remembered for next time.
         assert_eq!(
@@ -231,7 +289,7 @@ async fn a_printer_is_described_and_a_partial_report_changes_only_what_it_names(
     assert_eq!(number(&states, "progress"), Some(41.0));
     assert_eq!(number(&states, "layer"), Some(13.0));
     assert_eq!(states.len(), 2, "{states:?}");
-    assert_eq!(world.log.lock().expect("log").entities.len(), 10);
+    assert_eq!(world.log.lock().expect("log").entities.len(), 27);
     world.drive.abort();
 }
 
@@ -379,30 +437,281 @@ async fn a_message_over_the_size_limit_is_said_and_the_connection_recovers() {
 }
 
 #[tokio::test]
-async fn commands_are_refused_while_read_only() {
+async fn new_sensors_hms_and_ams_environment_are_reported() {
     let fake = Fake::start(SERIAL, CODE).await;
     let world = world(settings(&fake, CODE, None), None).await;
-    let (incoming, answer) = irori_protocol::host::incoming_call(ServiceCall {
-        unique_id: UniqueId::try_from(format!("{SERIAL}-state")).expect("id"),
-        service: Service::SwitchTurnOff,
-        context: Context {
-            id: ContextId::try_from("01K5B2Q9A1B2C3D4E5F6G7H8J9").expect("context"),
-            parent_id: None,
-            origin: Origin::System,
-        },
-    });
-    world.calls.send(incoming).await.expect("running");
-    let reply = tokio::time::timeout(Duration::from_secs(5), answer).await;
-    let error = reply.expect("in time").expect("sent").expect_err("refused");
-    assert_eq!(error.code, ServiceErrorCode::Failed);
-    assert!(error.message.contains("only reads"), "{}", error.message);
-    // Nothing but the status request ever goes to the printer.
     until("the status request", || fake.requests() == 1).await;
-    assert!(
-        fake.seen.lock().expect("seen").requests[0]
-            .1
-            .contains("pushall")
+
+    fake.report(json!({
+        "gcode_state": "RUNNING",
+        "stg_cur": 1,
+        "chamber_temper": 37.5,
+        "nozzle_target_temper": 220,
+        "bed_target_temper": 60,
+        "cooling_fan_speed": "15",
+        "big_fan1_speed": "9",
+        "big_fan2_speed": "3",
+        "home_flag": 0x0080_0007u32,
+        "lights_report": [{ "node": "chamber_light", "mode": "on" }],
+        "hms": [{ "attr": 0x0300_0100u32, "code": 0x0001_0007u32 }],
+        "ams": {
+            "ams_exist_bits": "1",
+            "ams": [{
+                "id": "0",
+                "humidity": "4",
+                "humidity_raw": "32",
+                "temp": "28.5",
+                "dry_time": 90,
+                "tray": [{ "id": "0", "tray_type": "PLA" }],
+            }]
+        }
+    }));
+
+    let reports = world.reports_until("unit0-slot0").await;
+    let states: BTreeMap<String, Option<State>> = reports
+        .iter()
+        .map(|(k, (s, _))| (k.clone(), s.clone()))
+        .collect();
+    assert_eq!(text(&states, "stage").as_deref(), Some("auto_bed_leveling"));
+    assert_eq!(number(&states, "chamber"), Some(37.5));
+    assert_eq!(target_number(&states, "nozzle_target"), Some(220.0));
+    assert_eq!(target_number(&states, "bed_target"), Some(60.0));
+    assert_eq!(number(&states, "cooling_fan"), Some(100.0));
+    assert_eq!(number(&states, "aux_fan"), Some(60.0));
+    assert_eq!(number(&states, "chamber_fan"), Some(20.0));
+    assert_eq!(binary(&states, "door"), Some(true));
+    assert_eq!(binary(&states, "hms"), Some(true));
+    assert_eq!(light_on(&states, "chamber_light"), Some(true));
+    assert_eq!(number(&states, "unit0-temp"), Some(28.5));
+    assert_eq!(number(&states, "unit0-humidity"), Some(32.0));
+    assert_eq!(binary(&states, "unit0-drying"), Some(true));
+    assert_eq!(number(&states, "unit0-dry_time"), Some(90.0));
+
+    let hms_attrs = &reports[&format!("{SERIAL}-hms")].1;
+    assert_eq!(
+        hms_attrs.get(&AttributeKey::try_from("count").expect("key")),
+        Some(&json!(1))
     );
+    assert_eq!(
+        hms_attrs.get(&AttributeKey::try_from("codes").expect("key")),
+        Some(&json!(["HMS_0300-0100-0001-0007"]))
+    );
+    let humidity_attrs = &reports[&format!("{SERIAL}-unit0-humidity")].1;
+    assert_eq!(
+        humidity_attrs.get(&AttributeKey::try_from("index").expect("key")),
+        Some(&json!(4))
+    );
+
+    // Clearing HMS errors and finishing drying updates the binary sensors to false.
+    fake.report(json!({
+        "hms": [],
+        "home_flag": 0u32,
+        "lights_report": [{ "node": "chamber_light", "mode": "off" }],
+        "ams": { "ams": [{ "id": "0", "dry_time": 0 }] }
+    }));
+    let states = world.states("unit0-dry_time").await;
+    assert_eq!(binary(&states, "hms"), Some(false));
+    assert_eq!(binary(&states, "door"), Some(false));
+    assert_eq!(light_on(&states, "chamber_light"), Some(false));
+    assert_eq!(binary(&states, "unit0-drying"), Some(false));
+    assert_eq!(number(&states, "unit0-dry_time"), Some(0.0));
+    world.drive.abort();
+}
+
+#[tokio::test]
+async fn controls_publish_expected_mqtt_payloads() {
+    let fake = Fake::start(SERIAL, CODE).await;
+    let world = world(settings(&fake, CODE, None), None).await;
+    until("the status request", || fake.requests() == 1).await;
+    world
+        .until("running", |log| log.health.last() == Some(&Health::Running))
+        .await;
+
+    world
+        .call("pause", Service::ButtonPress)
+        .await
+        .expect("pause");
+    world
+        .call("resume", Service::ButtonPress)
+        .await
+        .expect("resume");
+    world
+        .call("stop", Service::ButtonPress)
+        .await
+        .expect("stop");
+    world
+        .call(
+            "chamber_light",
+            Service::LightTurnOn(LightTurnOn::default()),
+        )
+        .await
+        .expect("light on");
+    world
+        .call("chamber_light", Service::LightTurnOff)
+        .await
+        .expect("light off");
+    world
+        .call(
+            "nozzle_target",
+            Service::NumberSetValue(NumberSetValue { value: 220.0 }),
+        )
+        .await
+        .expect("nozzle target");
+    world
+        .call(
+            "bed_target",
+            Service::NumberSetValue(NumberSetValue { value: 65.0 }),
+        )
+        .await
+        .expect("bed target");
+
+    until("all 7 commands published", || fake.requests() == 8).await;
+    let topic = format!("device/{SERIAL}/request");
+    let requests: Vec<(String, serde_json::Value)> = fake
+        .seen
+        .lock()
+        .expect("seen")
+        .requests
+        .iter()
+        .skip(1)
+        .map(|(t, p)| (t.clone(), serde_json::from_str(p).expect("json")))
+        .collect();
+    assert_eq!(requests.len(), 7);
+    for (t, _) in &requests {
+        assert_eq!(t, &topic);
+    }
+    assert_eq!(requests[0].1["print"]["command"], "pause");
+    assert_eq!(requests[0].1["print"]["sequence_id"], "1");
+    assert_eq!(requests[1].1["print"]["command"], "resume");
+    assert_eq!(requests[1].1["print"]["sequence_id"], "2");
+    assert_eq!(requests[2].1["print"]["command"], "stop");
+    assert_eq!(requests[2].1["print"]["sequence_id"], "3");
+    assert_eq!(requests[3].1["system"]["command"], "ledctrl");
+    assert_eq!(requests[3].1["system"]["led_node"], "chamber_light");
+    assert_eq!(requests[3].1["system"]["led_mode"], "on");
+    assert_eq!(requests[4].1["system"]["command"], "ledctrl");
+    assert_eq!(requests[4].1["system"]["led_node"], "chamber_light");
+    assert_eq!(requests[4].1["system"]["led_mode"], "off");
+    assert_eq!(requests[5].1["print"]["command"], "gcode_line");
+    assert_eq!(requests[5].1["print"]["param"], "M104 S220\n");
+    assert_eq!(requests[6].1["print"]["command"], "gcode_line");
+    assert_eq!(requests[6].1["print"]["param"], "M140 S65\n");
+    world.drive.abort();
+}
+
+#[tokio::test]
+async fn unsupported_out_of_bounds_and_disconnected_commands_are_refused() {
+    let fake = Fake::start(SERIAL, CODE).await;
+    // Wrong access code keeps the printer disconnected.
+    let disconnected = world(settings(&fake, "13572468", None), None).await;
+    disconnected.health("rejected the access code").await;
+    let err = disconnected
+        .call("pause", Service::ButtonPress)
+        .await
+        .expect_err("unavailable");
+    assert_eq!(err.code, ServiceErrorCode::Unavailable);
+    disconnected.drive.abort();
+
+    let world = world(settings(&fake, CODE, None), None).await;
+    until("the status request", || fake.requests() == 1).await;
+    world
+        .until("running", |log| log.health.last() == Some(&Health::Running))
+        .await;
+
+    let err = world
+        .call("state", Service::SwitchTurnOff)
+        .await
+        .expect_err("unsupported");
+    assert_eq!(err.code, ServiceErrorCode::Failed);
+
+    let err = world
+        .call(
+            "nozzle_target",
+            Service::NumberSetValue(NumberSetValue { value: 350.0 }),
+        )
+        .await
+        .expect_err("too hot");
+    assert_eq!(err.code, ServiceErrorCode::Failed);
+
+    let err = world
+        .call(
+            "bed_target",
+            Service::NumberSetValue(NumberSetValue { value: 150.0 }),
+        )
+        .await
+        .expect_err("too hot");
+    assert_eq!(err.code, ServiceErrorCode::Failed);
+
+    // None of the refused commands were published.
+    assert_eq!(fake.requests(), 1);
+    world.drive.abort();
+}
+
+#[tokio::test]
+async fn detached_ams_unit_entities_are_removed_cleanly() {
+    let fake = Fake::start(SERIAL, CODE).await;
+    let world = world(settings(&fake, CODE, None), None).await;
+    until("the status request", || fake.requests() == 1).await;
+
+    // Two AMS units attached.
+    fake.report(json!({
+        "gcode_state": "IDLE",
+        "ams": {
+            "ams_exist_bits": "3",
+            "ams": [
+                { "id": "0", "temp": "25.0", "tray": [{ "id": "0", "tray_type": "PLA" }] },
+                { "id": "1", "temp": "26.0", "tray": [{ "id": "0", "tray_type": "PETG" }] },
+            ]
+        }
+    }));
+    world.states("unit1-slot0").await;
+
+    // Detach unit 1.
+    fake.report(json!({
+        "ams": {
+            "ams_exist_bits": "1",
+            "ams": [
+                { "id": "0", "temp": "25.5", "tray": [{ "id": "0", "tray_type": "PLA" }] },
+            ]
+        }
+    }));
+    world
+        .until("unit 1 entities removed", |log| {
+            log.removed_entities.len() == 5
+        })
+        .await;
+    let removed: Vec<String> = world
+        .log
+        .lock()
+        .expect("log")
+        .removed_entities
+        .iter()
+        .map(|id| id.as_str().to_owned())
+        .collect();
+    assert_eq!(
+        removed,
+        [
+            format!("{SERIAL}-unit1-temp"),
+            format!("{SERIAL}-unit1-humidity"),
+            format!("{SERIAL}-unit1-drying"),
+            format!("{SERIAL}-unit1-dry_time"),
+            format!("{SERIAL}-unit1-slot0"),
+        ]
+    );
+
+    // Reattaching unit 1 reports its states fresh again.
+    fake.report(json!({
+        "ams": {
+            "ams_exist_bits": "3",
+            "ams": [
+                { "id": "0", "temp": "25.5", "tray": [{ "id": "0", "tray_type": "PLA" }] },
+                { "id": "1", "temp": "27.0", "tray": [{ "id": "0", "tray_type": "ABS" }] },
+            ]
+        }
+    }));
+    let states = world.states("unit1-slot0").await;
+    assert_eq!(number(&states, "unit1-temp"), Some(27.0));
+    assert_eq!(text(&states, "unit1-slot0").as_deref(), Some("ABS"));
     world.drive.abort();
 }
 

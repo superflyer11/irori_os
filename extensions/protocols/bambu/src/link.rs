@@ -17,6 +17,7 @@
 //! Real network I/O lives only here. `lib.rs` sees [`LinkEvent`]s.
 
 use std::fmt;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -301,6 +302,34 @@ fn tls(trust: Arc<Mutex<Trust>>) -> Result<rustls::ClientConfig, String> {
         .with_no_client_auth())
 }
 
+/// Handle to the background MQTT connection, used to publish commands and stop the task.
+pub struct Link {
+    client: AsyncClient,
+    request_topic: String,
+    sequence: AtomicU64,
+    task: tokio::task::JoinHandle<()>,
+}
+
+impl Link {
+    /// Publishes one command payload to `device/<serial>/request`.
+    pub async fn publish(&self, payload: String) -> Result<(), String> {
+        self.client
+            .publish(self.request_topic.as_str(), QoS::AtMostOnce, false, payload)
+            .await
+            .map_err(|error| error.to_string())
+    }
+
+    /// The next `sequence_id` for a command (0 is reserved for `pushall`).
+    pub fn next_sequence(&self) -> u64 {
+        self.sequence.fetch_add(1, Ordering::Relaxed)
+    }
+
+    /// Stops the background connection task.
+    pub fn abort(&self) {
+        self.task.abort();
+    }
+}
+
 /// Connects and keeps connecting, in the background, until the receiver is dropped or the task
 /// is aborted. `expect` is the only certificate taken, by fingerprint, when there is one; with
 /// none, the first one the printer accepts the access code behind is expected from then on.
@@ -308,7 +337,7 @@ pub fn connect(
     settings: &Settings,
     expect: Option<String>,
     timing: Timing,
-) -> Result<(mpsc::Receiver<LinkEvent>, tokio::task::JoinHandle<()>), String> {
+) -> Result<(mpsc::Receiver<LinkEvent>, Link), String> {
     let trust = Arc::new(Mutex::new(Trust {
         expect,
         ..Trust::default()
@@ -326,6 +355,8 @@ pub fn connect(
     let request = format!("device/{}/request", settings.serial);
 
     let (client, mut event_loop) = AsyncClient::new(options, 16);
+    let sender = client.clone();
+    let request_topic = request.clone();
     let (tx, rx) = mpsc::channel(64);
     let handle = tokio::spawn(async move {
         let mut connected_at: Option<Instant> = None;
@@ -377,7 +408,13 @@ pub fn connect(
             }
         }
     });
-    Ok((rx, handle))
+    let link = Link {
+        client: sender,
+        request_topic,
+        sequence: AtomicU64::new(1),
+        task: handle,
+    };
+    Ok((rx, link))
 }
 
 /// A client id of its own for this run. The printer drops a connection when another signs in

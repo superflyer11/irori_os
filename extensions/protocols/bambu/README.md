@@ -1,9 +1,7 @@
 # irori-protocol-bambu
 
 Bambu Lab printers on the local network, over the printer's own MQTT. Nothing talks to Bambu
-Lab's cloud and no Bambu account is used. **Read-only for now:** the extension only reads the
-printer. Pausing, resuming, stopping and the light are refused with a message until they have
-been tried on real printers.
+Lab's cloud and no Bambu account is used.
 
 **Not tried on a real printer yet.** Everything here is tested against a fake printer in the
 test code, built from what is publicly documented about the printers' local MQTT.
@@ -17,11 +15,15 @@ test code, built from what is publicly documented about the printers' local MQTT
   a report leaves out keeps what it had.
 - **The printer is one device**, with:
   - what it is doing: `idle`, `preparing`, `printing`, `paused`, `finished` or `failed`
-    (unknown for a state the extension doesn't know);
+    (unknown for a state the extension doesn't know), plus the current print stage (`stg_cur`);
   - progress in percent, remaining time in minutes, the layer and the total layers;
-  - nozzle and bed temperature;
-  - each slot of each filament unit the printer reports: the filament's type (`empty` for an
-    empty slot), with its colour and the percentage left beside it when the printer knows them.
+  - nozzle, bed and chamber temperatures, and part cooling, aux and chamber fan speeds;
+  - door open/closed sensor and active HMS errors (`HMS_XXXX-XXXX-XXXX-XXXX`);
+  - controls over local MQTT (`device/<serial>/request`): pause, resume and stop buttons,
+    chamber light on/off, and nozzle (0–300 °C) and bed (0–120 °C) target temperatures;
+  - each filament unit the printer reports: temperature, humidity, drying active and remaining
+    drying time, plus each slot's filament type (`empty` for an empty slot), colour and
+    percentage left. Detached filament units have their entities removed cleanly.
 - **Ids come from the serial number**, so they survive a new address.
 - **When the connection drops** the device is marked unavailable and the extension's card says
   why. It connects again by itself, waiting 1 second at first and up to 60 between tries, and
@@ -75,11 +77,7 @@ access code, so it is never sent to an address it wasn't entered for.
 
 ## Not yet
 
-- Pause, resume, stop, the light, and setting the bed and nozzle targets.
 - Finding printers by itself, and more than one printer.
-- Fans, the door, errors, the chamber temperature, and a filament unit's humidity, temperature
-  and drying state.
 - Temperatures on printers that report them only in the newer packed form (under `device` in
   the status) show as unknown, as does the second nozzle of a two-nozzle printer.
-- A filament unit that is taken off stays listed, with its last values.
 - The camera.

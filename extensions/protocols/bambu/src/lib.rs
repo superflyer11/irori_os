@@ -1,12 +1,10 @@
 //! Bambu Lab printers on the local network, over the printer's own MQTT (no cloud, no account).
 //!
 //! One printer per installed extension for now: its address, serial number and access code are
-//! settings. The printer is a device with what it is doing, its progress, remaining time,
-//! layers, nozzle and bed temperatures, and the filament in each slot it reports.
-//!
-//! **Read-only for now.** Nothing is ever sent to the printer but the request for its whole
-//! status. Pausing, resuming, stopping and the light are refused with a message, until they
-//! have been tried against real printers.
+//! settings. The printer is a device with its print state and stage, progress, remaining time,
+//! layers, nozzle/bed/chamber temperatures, fans, door sensor, HMS errors, filament units (slots,
+//! humidity, temperature and drying state), and local controls (pause, resume, stop, chamber
+//! light, and nozzle and bed target temperatures).
 
 mod link;
 mod map;
@@ -18,7 +16,7 @@ mod fake;
 #[cfg(test)]
 mod tests;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use irori_protocol::{
     AvailabilityTarget, Health, Protocol, ProtocolContext, ProtocolError, ServiceError,
@@ -43,10 +41,6 @@ impl Protocol for Bambu {
         drive(settings, ctx, Timing::default()).await
     }
 }
-
-/// Refused while commands are untested.
-const READ_ONLY: &str =
-    "the Bambu Lab extension only reads the printer for now; use the printer's screen or its app";
 
 /// The key in the extension's store for the certificate the printer last signed in with.
 const PIN: &str = "certificate";
@@ -88,17 +82,33 @@ pub(crate) async fn drive(
     let (mut events, link) =
         link::connect(&settings, expect, timing).map_err(ProtocolError::new)?;
     let mut printer = Printer::default();
+    let mut connected = false;
     let mut health = None;
 
     let outcome = loop {
         let now = tokio::select! {
             call = ctx.next_call() => {
                 let Some(call) = call else { break Ok(()) };
-                call.reply(Err(ServiceError::failed(READ_ONLY)));
+                let result = match map::command(&settings.serial, &call.call) {
+                    Ok(_) if !connected => {
+                        Err(ServiceError::unavailable("the printer is not connected"))
+                    }
+                    Ok(command) => {
+                        let payload = command.payload(link.next_sequence());
+                        link.publish(payload).await.map_err(|error| {
+                            ServiceError::unavailable(format!(
+                                "could not send command to the printer: {error}"
+                            ))
+                        })
+                    }
+                    Err(error) => Err(error),
+                };
+                call.reply(result);
                 continue;
             }
             event = events.recv() => match event {
                 Some(LinkEvent::Connected { certificate }) => {
+                    connected = true;
                     // The link already expects this certificate for the rest of the run; this
                     // keeps it for the next one.
                     if let Some(certificate) = certificate.filter(|shown| pin.as_ref() != Some(shown)) {
@@ -121,6 +131,7 @@ pub(crate) async fn drive(
                     continue;
                 }
                 Some(LinkEvent::Down(down)) => {
+                    connected = false;
                     hide(&ctx, &mut printer).await;
                     Health::Degraded(down.to_string())
                 }
@@ -157,6 +168,22 @@ async fn show(ctx: &ProtocolContext, serial: &str, printer: &mut Printer) {
             if let Err(error) = ctx.describe_entity(entity.clone()).await {
                 tracing::warn!("a printer entity could not be added: {}", error.0);
                 return;
+            }
+        }
+        // Remove entities from detached AMS units that are no longer in the printer's report.
+        if let Some(previous) = &printer.described {
+            let current_ids: BTreeSet<&UniqueId> =
+                described.entities.iter().map(|e| &e.unique_id).collect();
+            for entity in &previous.entities {
+                if !current_ids.contains(&entity.unique_id) {
+                    if let Err(error) = ctx.remove_entity(entity.unique_id.clone()).await {
+                        tracing::warn!(
+                            "a detached printer entity could not be removed: {}",
+                            error.0
+                        );
+                    }
+                    printer.said.remove(&entity.unique_id);
+                }
             }
         }
         // Describing marks everything available.
